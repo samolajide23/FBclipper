@@ -31,6 +31,12 @@ const token = process.env.DOWNLOADER_TOKEN ?? "";
 const [ytdlpBin, ...ytdlpBinArgs] = (process.env.YTDLP_BIN ?? "yt-dlp")
   .split(/\s+/)
   .filter(Boolean);
+// yt-dlp hands YouTube's player challenges to a JavaScript runtime and only
+// Deno is enabled by default. This image ships Node, which must be named.
+const jsRuntime = process.env.YTDLP_JS_RUNTIME ?? "node";
+// Escape hatch for tuning the extractor without a rebuild, e.g.
+// YTDLP_EXTRA_ARGS='--extractor-args "youtube:player_client=tv"'.
+const extraArgs = splitArgs(process.env.YTDLP_EXTRA_ARGS ?? "");
 const bucket = process.env.R2_BUCKET_NAME ?? "";
 const publicBase = (process.env.R2_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
 
@@ -53,6 +59,17 @@ const jobs = new Map();
 // One download at a time: yt-dlp is CPU and bandwidth hungry, and this is a
 // single-user tool, so a queue is friendlier than parallel streams.
 let queue = Promise.resolve();
+
+/** Splits an env string into argv, honouring single and double quotes. */
+function splitArgs(input) {
+  const out = [];
+  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let match;
+  while ((match = pattern.exec(input))) {
+    out.push(match[1] ?? match[2] ?? match[3]);
+  }
+  return out;
+}
 
 function sendJson(res, status, body) {
   res.statusCode = status;
@@ -89,6 +106,8 @@ function download(id, url, dir) {
     "bv*[ext=mp4][vcodec^=avc1][height<=720]+ba[ext=m4a]/b[ext=mp4]/b",
     "--merge-output-format",
     "mp4",
+    ...(jsRuntime ? ["--js-runtimes", jsRuntime] : []),
+    ...extraArgs,
     "-o",
     join(dir, "video.%(ext)s"),
     "--",
