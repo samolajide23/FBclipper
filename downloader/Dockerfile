@@ -6,10 +6,12 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
-# Standalone build, so the container needs no Python runtime of its own.
-RUN curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
+# Standalone PyInstaller build ("yt-dlp" is a Python zipapp and would need
+# python3 in the image; "yt-dlp_linux" needs nothing).
+RUN curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux \
       -o /usr/local/bin/yt-dlp \
-  && chmod +x /usr/local/bin/yt-dlp
+  && chmod +x /usr/local/bin/yt-dlp \
+  && /usr/local/bin/yt-dlp --version
 
 WORKDIR /app
 
