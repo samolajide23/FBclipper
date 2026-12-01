@@ -1,0 +1,38 @@
+# Render Blueprint for the yt-dlp download service (see downloader/).
+#
+# Deploy it from: https://dashboard.render.com/blueprint/new?repo=https://github.com/samolajide23/FBclipper
+# Render reads this file, builds downloader/Dockerfile and gives you a public
+# https://<service>.onrender.com URL to put in the web app's DOWNLOADER_URL.
+#
+# Every sync: false value is prompted for once during the Blueprint create flow,
+# so no secret is stored in the repo.
+services:
+  - type: web
+    name: fbclipper-downloader
+    runtime: docker
+    plan: free
+    region: oregon
+    # Deployed from its own branch so the app's main branch is untouched.
+    branch: render-downloader
+    rootDir: downloader
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      # Same Cloudflare R2 bucket the web app uploads clips to.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_PUBLIC_BASE_URL
+        sync: false
+      # Shared secret: must match DOWNLOADER_TOKEN in the web app's env.
+      - key: DOWNLOADER_TOKEN
+        sync: false
+      - key: NODE_ENV
+        value: production

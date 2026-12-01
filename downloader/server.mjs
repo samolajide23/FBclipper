@@ -1,0 +1,260 @@
+/**
+ * YouTube -> MP4 download service.
+ *
+ * Runs yt-dlp in a container (it needs a filesystem and a minute of runtime,
+ * neither of which a serverless function has), then uploads the result to R2.
+ * The web app polls GET /job/:id and reads the finished file from the public URL.
+ *
+ *   POST /download  { url }  -> { jobId }
+ *   GET  /job/:id            -> { status, percent, title, duration, publicUrl, error }
+ *   GET  /health             -> { ok, ytdlp }
+ *
+ * Env: R2_ACCOUNT_ID, R2_BUCKET_NAME, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
+ *      R2_PUBLIC_BASE_URL, DOWNLOADER_TOKEN (shared secret), PORT, YTDLP_BIN.
+ */
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+const port = Number(process.env.PORT ?? 9000);
+const token = process.env.DOWNLOADER_TOKEN ?? "";
+// May carry arguments, e.g. YTDLP_BIN="python -m yt_dlp" on a machine without
+// a yt-dlp shim on PATH.
+const [ytdlpBin, ...ytdlpBinArgs] = (process.env.YTDLP_BIN ?? "yt-dlp")
+  .split(/\s+/)
+  .filter(Boolean);
+const bucket = process.env.R2_BUCKET_NAME ?? "";
+const publicBase = (process.env.R2_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
+
+const r2 = new S3Client({
+  region: "auto",
+  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  credentials: {
+    accessKeyId: process.env.R2_ACCESS_KEY_ID ?? "",
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY ?? "",
+  },
+});
+
+const YOUTUBE_URL = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i;
+const JOB_TTL_MS = 60 * 60 * 1000;
+const MAX_RUNTIME_MS = 15 * 60 * 1000;
+
+/** @type {Map<string, {status: string, percent: number, title: string|null, duration: number|null, publicUrl: string|null, error: string|null, startedAt: number}>} */
+const jobs = new Map();
+
+// One download at a time: yt-dlp is CPU and bandwidth hungry, and this is a
+// single-user tool, so a queue is friendlier than parallel streams.
+let queue = Promise.resolve();
+
+function sendJson(res, status, body) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 8192) throw new Error("Body too large");
+    chunks.push(chunk);
+  }
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function download(id, url, dir) {
+  const job = jobs.get(id);
+
+  const args = [
+    "--no-playlist",
+    "--newline",
+    "--no-warnings",
+    "--write-info-json",
+    // H.264 + AAC mp4 only: ffmpeg.wasm in the browser cannot decode VP9/AV1.
+    "-f",
+    "bv*[ext=mp4][vcodec^=avc1][height<=720]+ba[ext=m4a]/b[ext=mp4]/b",
+    "--merge-output-format",
+    "mp4",
+    "-o",
+    join(dir, "video.%(ext)s"),
+    "--",
+    url,
+  ];
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(ytdlpBin, [...ytdlpBinArgs, ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    let lastPercent = 0;
+    let secondStream = false;
+
+    const timer = setTimeout(() => child.kill("SIGKILL"), MAX_RUNTIME_MS);
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      for (const line of chunk.split(/\r?\n/)) {
+        const match = /\[download\]\s+(\d+(?:\.\d+)?)%/.exec(line);
+        if (!match) continue;
+        const percent = Number(match[1]);
+        // Merged downloads restart at 0% for the audio pass.
+        if (percent < lastPercent - 5) secondStream = true;
+        lastPercent = percent;
+        job.percent = secondStream
+          ? Math.min(96, Math.round(80 + percent * 0.16))
+          : Math.min(80, Math.round(percent * 0.8));
+      }
+    });
+
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-4000);
+    });
+
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(new Error(`Could not start ${ytdlpBin}: ${error.message}`));
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(firstUsefulLine(stderr) ?? `yt-dlp exited with code ${code}`));
+    });
+  });
+}
+
+function firstUsefulLine(output) {
+  const line = output
+    .split(/\r?\n/)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry && !entry.startsWith("["))
+    .pop();
+  if (line) return line;
+  const anyLine = output.trim().split(/\r?\n/).pop();
+  return anyLine ? anyLine.trim() : null;
+}
+
+async function runJob(id, url) {
+  const job = jobs.get(id);
+  const dir = await mkdtemp(join(tmpdir(), "ytdl-"));
+
+  try {
+    job.status = "downloading";
+    await download(id, url, dir);
+
+    job.status = "uploading";
+    job.percent = 97;
+
+    const info = JSON.parse(await readFile(join(dir, "video.info.json"), "utf8"));
+    job.title = typeof info.title === "string" ? info.title : null;
+    job.duration = Number.isFinite(info.duration) ? info.duration : null;
+
+    const key = `sources/download-${id}.mp4`;
+    await r2.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: createReadStream(join(dir, "video.mp4")),
+        ContentType: "video/mp4",
+      }),
+    );
+
+    job.publicUrl = `${publicBase}/${key}`;
+    job.percent = 100;
+    job.status = "ready";
+  } catch (error) {
+    job.status = "error";
+    job.error = String(error instanceof Error ? error.message : error).slice(0, 300);
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function authorized(req) {
+  if (!token) return true;
+  return req.headers.authorization === `Bearer ${token}`;
+}
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://localhost");
+
+  if (req.method === "GET" && url.pathname === "/health") {
+    sendJson(res, 200, { ok: true, ytdlp: ytdlpBin, queued: jobs.size });
+    return;
+  }
+
+  if (!authorized(req)) {
+    sendJson(res, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/download") {
+    void readJson(req)
+      .then((body) => {
+        const target = typeof body.url === "string" ? body.url.trim() : "";
+        if (!YOUTUBE_URL.test(target)) {
+          sendJson(res, 400, { error: "That isn't a YouTube link." });
+          return;
+        }
+
+        const jobId = randomUUID();
+        const now = Date.now();
+        for (const [key, value] of jobs) {
+          if (now - value.startedAt > JOB_TTL_MS) jobs.delete(key);
+        }
+
+        jobs.set(jobId, {
+          status: "queued",
+          percent: 0,
+          title: null,
+          duration: null,
+          publicUrl: null,
+          error: null,
+          startedAt: now,
+        });
+
+        queue = queue.then(() => runJob(jobId, target)).catch(() => {});
+        sendJson(res, 202, { jobId });
+      })
+      .catch(() => sendJson(res, 400, { error: "Bad request." }));
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname.startsWith("/job/")) {
+    const job = jobs.get(url.pathname.slice("/job/".length));
+    if (!job) {
+      sendJson(res, 404, { error: "Unknown job." });
+      return;
+    }
+    sendJson(res, 200, {
+      status: job.status,
+      percent: job.percent,
+      title: job.title,
+      duration: job.duration,
+      publicUrl: job.publicUrl,
+      error: job.error,
+    });
+    return;
+  }
+
+  sendJson(res, 404, { error: "Not found." });
+});
+
+server.listen(port, "0.0.0.0", () => {
+  console.log(`Downloader listening on :${port}`);
+});
