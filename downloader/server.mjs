@@ -37,10 +37,13 @@ const jsRuntime = process.env.YTDLP_JS_RUNTIME ?? "node";
 // Escape hatch for tuning the extractor without a rebuild, e.g.
 // YTDLP_EXTRA_ARGS='--extractor-args "youtube:player_client=tv"'.
 const extraArgs = splitArgs(process.env.YTDLP_EXTRA_ARGS ?? "");
-const fallbackClientProfiles = (process.env.YTDLP_CLIENT_PROFILES ?? "web_embedded,default;ios;web_safari")
+const fallbackClientProfiles = (process.env.YTDLP_CLIENT_PROFILES ?? "web_embedded,default|player_skip=webpage,configs;android_vr,web_embedded;ios,web_safari;tv_simply")
   .split(";")
-  .map((profile) => profile.trim())
-  .filter(Boolean);
+  .map((profile) => {
+    const [clients, ...extractorOptions] = profile.trim().split("|");
+    return { clients, extractorOptions };
+  })
+  .filter((profile) => profile.clients);
 const bucket = process.env.R2_BUCKET_NAME ?? "";
 const publicBase = (process.env.R2_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
 
@@ -104,6 +107,7 @@ function download(id, url, dir) {
     "--no-playlist",
     "--newline",
     "--no-warnings",
+    "--force-ipv4",
     "--write-info-json",
     // H.264 + AAC mp4 only: ffmpeg.wasm in the browser cannot decode VP9/AV1.
     "-f",
@@ -133,7 +137,13 @@ function download(id, url, dir) {
           job,
           args: [
             ...baseArgs,
-            ...(profile ? ["--extractor-args", `youtube:player_client=${profile}`] : []),
+            ...(profile
+              ? [
+                  "--extractor-args",
+                  `youtube:player_client=${profile.clients}`,
+                  ...profile.extractorOptions.flatMap((option) => ["--extractor-args", `youtube:${option}`]),
+                ]
+              : []),
             "--",
             url,
           ],
@@ -142,10 +152,10 @@ function download(id, url, dir) {
         return;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        failures.push(`${profile ?? "default"}: ${message}`);
+        failures.push(`${profile?.clients ?? "default"}: ${message}`);
         const hasFallback = index < profiles.length - 1;
         if (!hasFallback || !shouldRetryWithAnotherClient(message)) throw error;
-        job.log = `YouTube player retry (${profile ?? "default"} failed): ${message}`.slice(-1200);
+        job.log = `YouTube player retry (${profile?.clients ?? "default"} failed): ${message}`.slice(-1200);
       }
     }
 
