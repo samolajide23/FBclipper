@@ -6,12 +6,13 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
-# Standalone PyInstaller build ("yt-dlp" is a Python zipapp and would need
-# python3 in the image; "yt-dlp_linux" needs nothing).
-RUN curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux \
+# YouTube changes frequently break the monthly stable release between
+# releases. yt-dlp recommends its nightly channel for regular use.
+RUN curl -fsSL https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp_linux \
       -o /usr/local/bin/yt-dlp \
   && chmod +x /usr/local/bin/yt-dlp \
-  && /usr/local/bin/yt-dlp --version
+  && /usr/local/bin/yt-dlp --version \
+  && /usr/local/bin/yt-dlp --remote-components ejs:github --version
 
 WORKDIR /app
 
@@ -22,3 +23,4 @@ COPY server.mjs ./
 
 EXPOSE 9000
 CMD ["node", "server.mjs"]
+

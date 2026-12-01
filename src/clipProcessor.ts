@@ -1,119 +1,121 @@
-import { FFmpeg } from "@ffmpeg/ffmpeg";
-import ffmpegCoreUrl from "@ffmpeg/core?url";
-import ffmpegWasmUrl from "@ffmpeg/core/wasm?url";
-import { fetchFile, toBlobURL } from "@ffmpeg/util";
+import {
+  ALL_FORMATS,
+  BlobSource,
+  BufferTarget,
+  Conversion,
+  Input,
+  Mp4OutputFormat,
+  Output,
+  Quality,
+} from "mediabunny";
 import type { VideoSection } from "./youtube";
 
-const REEL_FILTER =
-  "[0:v]split=2[background][foreground];" +
-  "[background]scale=1080:1920:force_original_aspect_ratio=increase," +
-  "crop=1080:1920,boxblur=18:9[blurred];" +
-  "[foreground]scale=1080:1920:force_original_aspect_ratio=decrease[main];" +
-  "[blurred][main]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[outv]";
+const REEL_WIDTH = 720;
+const REEL_HEIGHT = 1280;
+const REEL_FPS = 30;
 
+/**
+ * Cuts one vertical 720×1280 clip out of a source video.
+ *
+ * Decoding and encoding go through the browser's own codecs (WebCodecs), so
+ * AV1 and HEVC sources work and the GPU is used where it exists. Mediabunny
+ * demuxes the source, fits each frame into the vertical frame on black and
+ * muxes the result into MP4.
+ */
 export class ReelClipProcessor {
-  private readonly ffmpeg = new FFmpeg();
-  private loadPromise: Promise<void> | null = null;
-  private inputPath: string | null = null;
-  private inputFile: File | null = null;
+  private conversion: Conversion | null = null;
 
   async createClip(
-    file: File,
+    video: File,
+    _audio: File | null,
     section: VideoSection,
     onProgress: (progress: number) => void,
   ): Promise<Blob> {
-    await this.ensureLoaded();
-    await this.loadInput(file);
+    if (typeof VideoDecoder === "undefined" || typeof VideoEncoder === "undefined") {
+      throw new Error(
+        "This browser can't decode and encode video in the page. Chrome, Edge, or Safari 16.4+ can.",
+      );
+    }
 
-    const outputPath = "/reel-clip.mp4";
-    const handleProgress = ({ progress }: { progress: number }) => {
-      onProgress(Math.min(100, Math.max(0, Math.round(progress * 100))));
+    const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(video) });
+    const output = new Output({
+      format: new Mp4OutputFormat({ fastStart: "in-memory" }),
+      target: new BufferTarget(),
+    });
+
+    let conversion: Conversion;
+    try {
+      conversion = await Conversion.init({
+        input,
+        output,
+        tracks: "primary",
+        video: {
+          width: REEL_WIDTH,
+          height: REEL_HEIGHT,
+          // Everything fits inside the vertical frame, bars filled with black.
+          fit: "contain",
+          frameRate: REEL_FPS,
+          codec: "avc",
+          bitrate: new Quality("low"),
+          hardwareAcceleration: "prefer-hardware",
+        },
+        audio: { numberOfChannels: 2, sampleRate: 48000 },
+        trim: { start: section.start, end: section.end },
+      });
+    } catch (error) {
+      throw new Error(`This video can't be read. ${message(error)}`.trim());
+    }
+
+    if (!conversion.isValid) {
+      throw new Error(explainDiscarded(conversion));
+    }
+
+    this.conversion = conversion;
+    conversion.onProgress = (progress: number) => {
+      const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+      onProgress(percent);
     };
-    this.ffmpeg.on("progress", handleProgress);
 
     try {
-      const exitCode = await this.ffmpeg.exec([
-        "-i",
-        this.inputPath!,
-        "-ss",
-        section.start.toFixed(3),
-        "-t",
-        (section.end - section.start).toFixed(3),
-        "-filter_complex",
-        REEL_FILTER,
-        "-map",
-        "[outv]",
-        "-map",
-        "0:a?",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "23",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-r",
-        "30",
-        "-movflags",
-        "+faststart",
-        outputPath,
-      ]);
-      if (exitCode !== 0) {
-        throw new Error("FFmpeg could not create this clip.");
-      }
-
-      const data = await this.ffmpeg.readFile(outputPath);
-      if (typeof data === "string") {
-        throw new Error("FFmpeg returned an invalid video clip.");
-      }
-
-      const bytes = new Uint8Array(data);
-      const blob = new Blob([bytes.buffer], { type: "video/mp4" });
-      await this.ffmpeg.deleteFile(outputPath);
-      onProgress(100);
-      return blob;
+      await conversion.execute();
     } catch (error) {
-      this.terminate();
-      throw error;
+      throw new Error(`Could not cut this clip. ${message(error)}`.trim());
     } finally {
-      this.ffmpeg.off("progress", handleProgress);
+      this.conversion = null;
     }
+
+    const buffer = output.target.buffer;
+    if (!buffer || buffer.byteLength === 0) {
+      throw new Error("The clip came back empty.");
+    }
+
+    onProgress(100);
+    return new Blob([buffer], { type: "video/mp4" });
   }
 
   terminate(): void {
-    if (this.ffmpeg.loaded) this.ffmpeg.terminate();
-    this.inputPath = null;
-    this.inputFile = null;
-    this.loadPromise = null;
-  }
-
-  private async ensureLoaded(): Promise<void> {
-    if (this.ffmpeg.loaded) return;
-    if (!this.loadPromise) {
-      this.loadPromise = (async () => {
-        await this.ffmpeg.load({
-          coreURL: await toBlobURL(ffmpegCoreUrl, "text/javascript"),
-          wasmURL: await toBlobURL(ffmpegWasmUrl, "application/wasm"),
-        });
-      })();
-    }
-    await this.loadPromise;
-  }
-
-  private async loadInput(file: File): Promise<void> {
-    if (this.inputFile === file && this.inputPath) return;
-    if (this.inputPath) await this.ffmpeg.deleteFile(this.inputPath);
-
-    const extension = file.name.match(/\.[a-z0-9]{1,8}$/i)?.[0] ?? ".mp4";
-    this.inputPath = `/source${extension.toLowerCase()}`;
-    await this.ffmpeg.writeFile(this.inputPath, await fetchFile(file));
-    this.inputFile = file;
+    this.conversion?.cancel();
+    this.conversion = null;
   }
 }
+
+function message(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.slice(0, 200);
+}
+
+function explainDiscarded(conversion: Conversion): string {
+  const video = conversion.discardedTracks.find((entry) => entry.track.type === "video");
+
+  switch (video?.reason) {
+    case "undecodable_source_codec":
+      return "The browser can't decode this video's codec. Convert it to H.264 and try again.";
+    case "unknown_source_codec":
+      return "This file's video codec isn't recognised. Convert it to H.264 and try again.";
+    case "no_encodable_target_codec":
+      return "This browser has no MP4 video encoder available. Try Chrome or Edge.";
+    default:
+      return "No video could be read from that file.";
+  }
+}
+

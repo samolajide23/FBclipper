@@ -74,6 +74,41 @@ export function createVideoSections(
   return sections;
 }
 
+/** Clip lengths offered in the UI, in seconds (4, 4½ and 5 minutes). */
+export const CLIP_LENGTH_OPTIONS = [240, 270, 300];
+
+const CLIP_LENGTH_MIN = CLIP_LENGTH_OPTIONS[0];
+const CLIP_LENGTH_MAX = CLIP_LENGTH_OPTIONS[CLIP_LENGTH_OPTIONS.length - 1];
+
+/**
+ * Picks a 4–5 minute clip length for a given video, so the split isn't left
+ * with a sliver at the end: the option whose final section comes closest to a
+ * full clip wins, and the longer clip wins a tie (fewer parts).
+ *
+ * A video no longer than one clip becomes a single clip of its own length.
+ */
+export function suggestClipLength(durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return CLIP_LENGTH_MAX;
+  }
+  if (durationSeconds <= CLIP_LENGTH_MAX) {
+    return Math.round(Math.max(durationSeconds, CLIP_LENGTH_MIN));
+  }
+
+  let best = CLIP_LENGTH_MAX;
+  let bestTail = -1;
+  for (const option of [...CLIP_LENGTH_OPTIONS].reverse()) {
+    const parts = Math.ceil(durationSeconds / option);
+    const tail = durationSeconds - (parts - 1) * option;
+    const tailFraction = tail / option;
+    if (tailFraction > bestTail) {
+      best = option;
+      bestTail = tailFraction;
+    }
+  }
+  return best;
+}
+
 export function formatTimestamp(seconds: number): string {
   const totalSeconds = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(totalSeconds / 3600);
@@ -85,3 +120,4 @@ export function formatTimestamp(seconds: number): string {
   }
   return `${minutes}:${String(remainder).padStart(2, "0")}`;
 }
+

@@ -4,22 +4,30 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"tsx watch server/index.ts\"",
+    "dev": "concurrently -k \"vite\" \"tsx watch server/dev.ts\"",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "api": "tsx server/index.ts"
+    "api": "tsx server/dev.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1177.0",
+    "@aws-sdk/s3-request-presigner": "^3.1177.0",
+    "@cloudflare/kv-asset-handler": "^0.5.1",
     "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
+    "cloudinary": "^2.11.0",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "express-session": "^1.19.0",
+    "mediabunny": "^1.66.5",
     "multer": "^2.5.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "undici": "^8.13.1",
+    "youtubei.js": "^18.3.0",
+    "ytdl-core": "^4.11.5"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
@@ -36,3 +44,4 @@
     "vitest": "^5.1.1"
   }
 }
+

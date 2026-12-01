@@ -37,6 +37,13 @@ const jsRuntime = process.env.YTDLP_JS_RUNTIME ?? "node";
 // Escape hatch for tuning the extractor without a rebuild, e.g.
 // YTDLP_EXTRA_ARGS='--extractor-args "youtube:player_client=tv"'.
 const extraArgs = splitArgs(process.env.YTDLP_EXTRA_ARGS ?? "");
+const fallbackClientProfiles = (process.env.YTDLP_CLIENT_PROFILES ?? "web_embedded,default|player_skip=webpage,configs;android_vr,web_embedded;ios,web_safari;tv_simply")
+  .split(";")
+  .map((profile) => {
+    const [clients, ...extractorOptions] = profile.trim().split("|");
+    return { clients, extractorOptions };
+  })
+  .filter((profile) => profile.clients);
 const bucket = process.env.R2_BUCKET_NAME ?? "";
 const publicBase = (process.env.R2_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
 
@@ -96,10 +103,11 @@ async function readJson(req) {
 function download(id, url, dir) {
   const job = jobs.get(id);
 
-  const args = [
+  const baseArgs = [
     "--no-playlist",
     "--newline",
     "--no-warnings",
+    "--force-ipv4",
     "--write-info-json",
     // H.264 + AAC mp4 only: ffmpeg.wasm in the browser cannot decode VP9/AV1.
     "-f",
@@ -107,13 +115,55 @@ function download(id, url, dir) {
     "--merge-output-format",
     "mp4",
     ...(jsRuntime ? ["--js-runtimes", jsRuntime] : []),
+    "--remote-components",
+    "ejs:github",
     ...extraArgs,
     "-o",
     join(dir, "video.%(ext)s"),
-    "--",
-    url,
   ];
 
+  const profiles = [null, ...fallbackClientProfiles];
+  const deadline = Date.now() + MAX_RUNTIME_MS;
+  const failures = [];
+
+  return (async () => {
+    for (const [index, profile] of profiles.entries()) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (index > 0) job.percent = 0;
+
+      try {
+        await runYtDlpAttempt({
+          job,
+          args: [
+            ...baseArgs,
+            ...(profile
+              ? [
+                  "--extractor-args",
+                  `youtube:player_client=${profile.clients}`,
+                  ...profile.extractorOptions.flatMap((option) => ["--extractor-args", `youtube:${option}`]),
+                ]
+              : []),
+            "--",
+            url,
+          ],
+          timeoutMs: remaining,
+        });
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        failures.push(`${profile?.clients ?? "default"}: ${message}`);
+        const hasFallback = index < profiles.length - 1;
+        if (!hasFallback || !shouldRetryWithAnotherClient(message)) throw error;
+        job.log = `YouTube player retry (${profile?.clients ?? "default"} failed): ${message}`.slice(-1200);
+      }
+    }
+
+    throw new Error(failures.at(-1) ?? "yt-dlp timed out.");
+  })();
+}
+
+function runYtDlpAttempt({ job, args, timeoutMs }) {
   return new Promise((resolve, reject) => {
     const child = spawn(ytdlpBin, [...ytdlpBinArgs, ...args], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -121,8 +171,12 @@ function download(id, url, dir) {
     let stderr = "";
     let lastPercent = 0;
     let secondStream = false;
+    let timedOut = false;
 
-    const timer = setTimeout(() => child.kill("SIGKILL"), MAX_RUNTIME_MS);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -142,8 +196,6 @@ function download(id, url, dir) {
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk).slice(-4000);
-      // Surfaced by GET /job/:id so a failed download can be diagnosed from
-      // the outside, where there is no shell.
       job.log = stderr.slice(-1200);
     });
 
@@ -155,9 +207,14 @@ function download(id, url, dir) {
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve();
+      else if (timedOut) reject(new Error("The YouTube download timed out."));
       else reject(new Error(firstUsefulLine(stderr) ?? `yt-dlp exited with code ${code}`));
     });
   });
+}
+
+function shouldRetryWithAnotherClient(message) {
+  return /player response|no formats|page needs to be reloaded|HTTP Error 403/i.test(message);
 }
 
 function firstUsefulLine(output) {
@@ -282,3 +339,4 @@ const server = createServer((req, res) => {
 server.listen(port, "0.0.0.0", () => {
   console.log(`Downloader listening on :${port}`);
 });
+

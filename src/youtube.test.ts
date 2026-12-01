@@ -3,6 +3,7 @@ import {
   createVideoSections,
   formatTimestamp,
   getYouTubeVideoId,
+  suggestClipLength,
 } from "./youtube";
 
 describe("getYouTubeVideoId", () => {
@@ -41,9 +42,32 @@ describe("createVideoSections", () => {
   });
 });
 
+describe("suggestClipLength", () => {
+  it("keeps clips between 4 and 5 minutes", () => {
+    for (const duration of [305, 600, 725, 890, 1200, 3600]) {
+      const length = suggestClipLength(duration);
+      expect(length).toBeGreaterThanOrEqual(240);
+      expect(length).toBeLessThanOrEqual(300);
+    }
+  });
+
+  it("avoids leaving a sliver at the end", () => {
+    // 14:50 — three 5-minute parts, the last one nearly full.
+    expect(suggestClipLength(890)).toBe(300);
+    // 8:00 — two 4-minute parts, no remainder at all.
+    expect(suggestClipLength(480)).toBe(240);
+  });
+
+  it("falls back to a single clip for short or invalid input", () => {
+    expect(suggestClipLength(90)).toBe(240);
+    expect(suggestClipLength(0)).toBe(300);
+  });
+});
+
 describe("formatTimestamp", () => {
   it("formats timestamps with hours when needed", () => {
     expect(formatTimestamp(305)).toBe("5:05");
     expect(formatTimestamp(3661)).toBe("1:01:01");
   });
 });
+

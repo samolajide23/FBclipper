@@ -1,0 +1,258 @@
+import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import dotenv from "dotenv";
+
+dotenv.config({ path: ".env.local" });
+
+export const bufferApiKey = process.env.BUFFER_API_KEY ?? "";
+const r2AccountId = process.env.R2_ACCOUNT_ID ?? "";
+const r2BucketName = process.env.R2_BUCKET_NAME ?? "";
+const r2AccessKeyId = process.env.R2_ACCESS_KEY_ID ?? "";
+const r2SecretAccessKey = process.env.R2_SECRET_ACCESS_KEY ?? "";
+const r2PublicBaseUrl = (process.env.R2_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
+
+const downloaderUrl = (process.env.DOWNLOADER_URL ?? "").replace(/\/+$/, "");
+const downloaderToken = process.env.DOWNLOADER_TOKEN ?? "";
+
+/** The yt-dlp service is optional: without it the app only takes uploaded files. */
+export const downloaderConfigured = Boolean(downloaderUrl);
+
+const CLIP_KEY_PATTERN = /^clips\/reel-[a-f0-9]{16}\.mp4$/;
+
+const missingMediaVars = [
+  { name: "R2_ACCOUNT_ID", value: r2AccountId },
+  { name: "R2_BUCKET_NAME", value: r2BucketName },
+  { name: "R2_ACCESS_KEY_ID", value: r2AccessKeyId },
+  { name: "R2_SECRET_ACCESS_KEY", value: r2SecretAccessKey },
+  { name: "R2_PUBLIC_BASE_URL", value: r2PublicBaseUrl },
+]
+  .filter(({ value }) => !value)
+  .map(({ name }) => name);
+
+export const mediaConfigured = missingMediaVars.length === 0;
+export const MEDIA_CONFIG_ERROR = `Clip hosting is not configured. Add ${missingMediaVars.join(", ")} to the environment.`;
+
+const r2Client = new S3Client({
+  region: "auto",
+  endpoint: `https://${r2AccountId}.r2.cloudflarestorage.com`,
+  credentials: {
+    accessKeyId: r2AccessKeyId,
+    secretAccessKey: r2SecretAccessKey,
+  },
+});
+
+/* ─── HTTP helpers ─── */
+
+export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(JSON.stringify(body));
+}
+
+export async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > 64 * 1024) throw new Error("Request body too large.");
+    chunks.push(buffer);
+  }
+
+  if (size === 0) return {};
+
+  try {
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function readString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/* ─── Download service ─── */
+
+export async function callDownloader(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("Content-Type", "application/json");
+  if (downloaderToken) headers.set("Authorization", `Bearer ${downloaderToken}`);
+
+  return fetch(`${downloaderUrl}${path}`, {
+    ...init,
+    headers,
+    signal: AbortSignal.timeout(25_000),
+  });
+}
+
+/* ─── R2 ─── */
+
+/**
+ * Hands the browser a one-shot PUT URL so a multi-megabyte clip never passes
+ * through a serverless function (Vercel caps request bodies at 4.5 MB).
+ * The bucket needs a CORS rule allowing PUT from the site origin.
+ */
+export async function presignClipUpload(): Promise<{
+  key: string;
+  uploadUrl: string;
+  publicUrl: string;
+}> {
+  const key = `clips/reel-${randomBytes(8).toString("hex")}.mp4`;
+  const uploadUrl = await getSignedUrl(
+    r2Client,
+    new PutObjectCommand({
+      Bucket: r2BucketName,
+      Key: key,
+      ContentType: "video/mp4",
+    }),
+    { expiresIn: 900 },
+  );
+
+  return { key, uploadUrl, publicUrl: `${r2PublicBaseUrl}/${key}` };
+}
+
+export function isClipKey(value: string): boolean {
+  return CLIP_KEY_PATTERN.test(value);
+}
+
+export async function clipExists(key: string): Promise<boolean> {
+  try {
+    const head = await r2Client.send(new HeadObjectCommand({ Bucket: r2BucketName, Key: key }));
+    return (head.ContentLength ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function clipPublicUrl(key: string): string {
+  return `${r2PublicBaseUrl}/${key}`;
+}
+
+/* ─── Buffer (GraphQL) ─── */
+
+export interface BufferChannel {
+  id: string;
+  name: string;
+  displayName?: string;
+  service: string;
+}
+
+interface BufferGraphQLResponse {
+  data?: Record<string, unknown>;
+  errors?: { message?: string }[];
+}
+
+export async function bufferGraphQL(
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<BufferGraphQLResponse> {
+  const response = await fetch("https://api.buffer.com", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${bufferApiKey}`,
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Buffer API error (${response.status}): ${text.slice(0, 200)}`);
+  }
+
+  return (await response.json()) as BufferGraphQLResponse;
+}
+
+export async function getBufferOrgs(): Promise<{ id: string; name: string }[]> {
+  const result = await bufferGraphQL(`
+    query GetOrganizations {
+      account {
+        organizations {
+          id
+          name
+        }
+      }
+    }
+  `);
+
+  const account = result.data?.account as
+    | { organizations?: { id: string; name: string }[] }
+    | undefined;
+  return Array.isArray(account?.organizations) ? account.organizations : [];
+}
+
+export async function getBufferChannels(orgId: string): Promise<BufferChannel[]> {
+  const result = await bufferGraphQL(
+    `query GetChannels($organizationId: OrganizationId!) {
+      channels(input: { organizationId: $organizationId }) {
+        id
+        name
+        displayName
+        service
+      }
+    }`,
+    { organizationId: orgId },
+  );
+
+  const channels = result.data?.channels;
+  return Array.isArray(channels) ? (channels as BufferChannel[]) : [];
+}
+
+const CREATE_POST_MUTATION = `
+  mutation CreatePost($input: CreatePostInput!) {
+    createPost(input: $input) {
+      ... on PostActionSuccess {
+        post {
+          id
+        }
+      }
+      ... on MutationError {
+        message
+      }
+    }
+  }
+`;
+
+export async function createBufferPost(params: {
+  channelId: string;
+  text: string;
+  mediaUrl: string;
+  dueAt: string | null;
+}): Promise<{ postId: string | null; error: string | null }> {
+  const input: Record<string, unknown> = {
+    channelId: params.channelId,
+    text: params.text,
+    schedulingType: "automatic",
+    mode: params.dueAt ? "customScheduled" : "addToQueue",
+    assets: [{ video: { url: params.mediaUrl } }],
+  };
+  if (params.dueAt) input.dueAt = params.dueAt;
+
+  const result = await bufferGraphQL(CREATE_POST_MUTATION, { input });
+
+  const graphQLError = result.errors?.[0]?.message;
+  if (graphQLError) return { postId: null, error: graphQLError };
+
+  const action = result.data?.createPost as
+    | { message?: string; post?: { id?: string } }
+    | undefined;
+
+  if (action?.message) return { postId: null, error: action.message };
+  return { postId: action?.post?.id ?? null, error: null };
+}
+
