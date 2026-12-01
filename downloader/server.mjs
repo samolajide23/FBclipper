@@ -53,7 +53,7 @@ const YOUTUBE_URL = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be
 const JOB_TTL_MS = 60 * 60 * 1000;
 const MAX_RUNTIME_MS = 15 * 60 * 1000;
 
-/** @type {Map<string, {status: string, percent: number, title: string|null, duration: number|null, publicUrl: string|null, error: string|null, startedAt: number}>} */
+/** @type {Map<string, {status: string, percent: number, title: string|null, duration: number|null, publicUrl: string|null, error: string|null, log: string|null, startedAt: number}>} */
 const jobs = new Map();
 
 // One download at a time: yt-dlp is CPU and bandwidth hungry, and this is a
@@ -142,6 +142,9 @@ function download(id, url, dir) {
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk).slice(-4000);
+      // Surfaced by GET /job/:id so a failed download can be diagnosed from
+      // the outside, where there is no shell.
+      job.log = stderr.slice(-1200);
     });
 
     child.on("error", (error) => {
@@ -244,6 +247,7 @@ const server = createServer((req, res) => {
           duration: null,
           publicUrl: null,
           error: null,
+          log: null,
           startedAt: now,
         });
 
@@ -267,6 +271,7 @@ const server = createServer((req, res) => {
       duration: job.duration,
       publicUrl: job.publicUrl,
       error: job.error,
+      log: job.log,
     });
     return;
   }
