@@ -3,7 +3,7 @@ FROM node:22-slim
 ENV NODE_ENV=production
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
+  && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
 # YouTube changes frequently break the monthly stable release between
@@ -19,7 +19,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev
 
-COPY server.mjs ./
+COPY server.mjs clip-worker.mjs ./
 
 EXPOSE 9000
 CMD ["node", "server.mjs"]

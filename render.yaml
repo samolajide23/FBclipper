@@ -34,5 +34,8 @@ services:
       # Shared secret: must match DOWNLOADER_TOKEN in the web app's env.
       - key: DOWNLOADER_TOKEN
         sync: false
+      # Comma-separated Vercel origins allowed to upload sources and request clips.
+      - key: CLIP_APP_ORIGINS
+        sync: false
       - key: NODE_ENV
         value: production
