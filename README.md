@@ -16,10 +16,10 @@ npm run build
 npm test
 ```
 
-## Vercel and the clip worker
+## Deployment and video processing
 
-Vercel serves the app and its small API routes. Video cutting runs in the separate Render service defined by `render.yaml`; the browser uploads the source directly to that worker, so large video files do not pass through Vercel.
+Vercel serves the app and its small API routes. Uploaded local videos are processed in the browser with WebCodecs, so the source is not uploaded to Render for clip creation. Use Chrome, Edge, or Safari 16.4+ with video encoding support.
 
-Configure `DOWNLOADER_URL` and `DOWNLOADER_TOKEN` in Vercel. Set the same `DOWNLOADER_TOKEN` on Render, and set Render's `CLIP_APP_ORIGINS` to the exact Vercel production origin (plus any preview origins you use). Deploy the Render service from the `render-downloader` branch with `downloader/` as its root directory.
+The Render service defined by `render.yaml` is still used by the YouTube download API. Configure `DOWNLOADER_URL` and `DOWNLOADER_TOKEN` in Vercel, and set the same `DOWNLOADER_TOKEN` on Render. Deploy the Render service from the `render-downloader` branch with `downloader/` as its root directory.
 
-The worker holds each source in temporary local storage, removes it after the planned clips finish, and expires abandoned sessions after 30 minutes. Clip output is returned directly to the browser; it is uploaded to R2 only when sent to Buffer. The Render free plan may sleep between requests, so the first worker request can have a cold-start delay.
+The Render free plan may sleep between requests, so the first YouTube download can have a cold-start delay.

@@ -28,6 +28,22 @@ interface BufferStatus {
   error?: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isBufferStatus(value: unknown): value is BufferStatus {
+  return isRecord(value)
+    && typeof value.connected === "boolean"
+    && typeof value.mediaConfigured === "boolean"
+    && Array.isArray(value.channels)
+    && value.channels.every((channel) => isRecord(channel)
+      && typeof channel.id === "string"
+      && typeof channel.name === "string"
+      && typeof channel.displayName === "string"
+      && typeof channel.service === "string");
+}
+
 interface BusyState {
   index: number;
   label: string;
@@ -47,14 +63,6 @@ interface ProjectOutcome {
 export interface ProjectSource {
   file: File;
   duration: number;
-}
-
-interface ClipWorkerSession {
-  file: File;
-  workerUrl: string;
-  sessionId: string;
-  sessionToken: string;
-  uploaded: boolean;
 }
 
 interface BufferReelCreatorProps {
@@ -142,16 +150,6 @@ function minuteLabel(seconds: number): string {
   return `${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)} min`;
 }
 
-function requestClipWorkerCleanup(session: ClipWorkerSession): void {
-  void fetch(`${session.workerUrl}/clip/session/${session.sessionId}`, {
-    method: "DELETE",
-    headers: { Authorization: `Bearer ${session.sessionToken}` },
-    keepalive: true,
-  }).catch((caught: unknown) => {
-    console.warn("Clip-worker source will expire automatically; cleanup request failed.", caught);
-  });
-}
-
 /* ─── Component ─── */
 
 export default function BufferReelCreator({ projectId, projectDone, initialSource, onCreateProject, onMarkDone }: BufferReelCreatorProps) {
@@ -178,7 +176,6 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   const processorRef = useRef<ReelClipProcessor | null>(null);
   const titlePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const fastCutSourceRef = useRef<{ file: File; sourceId: string } | null>(null);
-  const clipWorkerSessionRef = useRef<ClipWorkerSession | null>(null);
   const videoMetadataRef = useRef<{ file: File; width: number; height: number } | null>(null);
 
   useEffect(() => {
@@ -187,7 +184,6 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     return () => {
       processor.terminate();
       processorRef.current = null;
-      if (clipWorkerSessionRef.current) requestClipWorkerCleanup(clipWorkerSessionRef.current);
     };
   }, []);
 
@@ -211,13 +207,16 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   useEffect(() => {
     let active = true;
     fetch("/api/status")
-      .then((response) => response.json())
+      .then((response) => readJson<unknown>(response))
       .then((result: unknown) => {
-        if (!active || typeof result !== "object" || result === null) return;
-        setBuffer(result as BufferStatus);
+        if (!active) return;
+        if (!isBufferStatus(result)) {
+          throw new Error("The app server returned an invalid Buffer status.");
+        }
+        setBuffer(result);
       })
-      .catch(() => {
-        if (active) setError("Could not reach the app server.");
+      .catch((caught: unknown) => {
+        if (active) setError(caught instanceof Error ? caught.message : "Could not reach the app server.");
       });
     return () => {
       active = false;
@@ -297,10 +296,6 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   }
 
   async function handleFile(next: File | undefined) {
-    if (clipWorkerSessionRef.current) {
-      requestClipWorkerCleanup(clipWorkerSessionRef.current);
-      clipWorkerSessionRef.current = null;
-    }
     fastCutSourceRef.current = null;
     resetAll();
     setProjectError("");
@@ -347,7 +342,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     }
   }
 
-  async function cutClip(section: VideoSection, expectedCuts = 1): Promise<void> {
+  async function cutClip(section: VideoSection): Promise<void> {
     const processor = processorRef.current;
     if (!processor || !file) throw new Error("Choose a video first.");
 
@@ -412,105 +407,6 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       }
     }
 
-    if (!localFastCut) {
-      let workerSession = clipWorkerSessionRef.current;
-      if (workerSession?.file !== file) {
-        if (workerSession) requestClipWorkerCleanup(workerSession);
-        workerSession = null;
-        clipWorkerSessionRef.current = null;
-      }
-
-      if (!workerSession) {
-        setBusy({ index: section.index, label: "Starting clip worker", progress: -1 });
-        const session = await readJson<{
-          workerUrl: string;
-          sessionId: string;
-          sessionToken: string;
-        }>(await fetch("/api/clip-session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ expectedCuts }),
-        }));
-        workerSession = {
-          file,
-          workerUrl: session.workerUrl.replace(/\/+$/, ""),
-          sessionId: session.sessionId,
-          sessionToken: session.sessionToken,
-          uploaded: false,
-        };
-        clipWorkerSessionRef.current = workerSession;
-      }
-
-      if (!workerSession.uploaded) {
-        setBusy({ index: section.index, label: "Uploading source to clip worker", progress: -1 });
-        let upload: Response;
-        try {
-          upload = await fetch(`${workerSession.workerUrl}/clip/session/${workerSession.sessionId}/source`, {
-            method: "PUT",
-            headers: {
-              Authorization: `Bearer ${workerSession.sessionToken}`,
-              "Content-Type": file.type || "application/octet-stream",
-            },
-            body: file,
-          });
-        } catch {
-          throw new Error("Could not upload the video to the clip worker. Check its allowed app origins.");
-        }
-        if (!upload.ok) {
-          const result: unknown = await upload.json().catch(() => null);
-          const message = typeof result === "object" && result !== null && "error" in result
-            && typeof result.error === "string"
-            ? result.error
-            : "The clip worker refused the source video.";
-          clipWorkerSessionRef.current = null;
-          requestClipWorkerCleanup(workerSession);
-          throw new Error(message);
-        }
-        workerSession.uploaded = true;
-      }
-
-      setBusy({ index: section.index, label: "Rendering with FFmpeg", progress: -1 });
-      let response: Response;
-      try {
-        response = await fetch(`${workerSession.workerUrl}/clip/session/${workerSession.sessionId}/cut`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${workerSession.sessionToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            start: section.start,
-            end: section.end,
-            title: caption.trim(),
-            sourceWidth: videoMetadata.width,
-            sourceHeight: videoMetadata.height,
-            partIndex: section.index,
-            partCount: sectionList.length,
-            titleOverlayPng,
-          }),
-        });
-      } catch {
-        throw new Error("Could not reach the clip worker while rendering.");
-      }
-      if (!response.ok) {
-        const result: unknown = await response.json().catch(() => null);
-        const message = typeof result === "object" && result !== null && "error" in result
-          && typeof result.error === "string"
-          ? result.error
-          : "The clip worker could not create the clip.";
-        if (response.status === 404) clipWorkerSessionRef.current = null;
-        throw new Error(message);
-      }
-
-      const remoteClip = await response.blob();
-      if (remoteClip.size === 0) throw new Error("The clip worker returned an empty clip.");
-      if (response.headers.get("X-Clip-Session-Expired") === "true") {
-        clipWorkerSessionRef.current = null;
-      }
-      setClips((current) => ({ ...current, [section.index]: remoteClip }));
-      return;
-    }
-
     setBusy({ index: section.index, label: "Preparing vertical clip", progress: 0 });
     const vertical = await processor.createClip(file, null, section, (progress) => {
       setBusy({ index: section.index, label: "Vertical export", progress });
@@ -533,7 +429,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
 
     try {
       for (const section of pending) {
-        await cutClip(section, pending.length);
+        await cutClip(section);
       }
       setNotice("All clips ready.");
     } catch (caught) {
