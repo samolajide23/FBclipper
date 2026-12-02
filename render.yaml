@@ -12,7 +12,7 @@ services:
     runtime: docker
     plan: free
     region: oregon
-    branch: main
+    branch: render-downloader
     rootDir: downloader
     dockerfilePath: ./Dockerfile
     dockerContext: .
