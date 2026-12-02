@@ -321,14 +321,14 @@ function paintTitleOverlay(
   context.textAlign = "center";
   context.textBaseline = "top";
   context.font = `700 ${layout.partFontSize}px "Arial Black", Arial, sans-serif`;
-  context.fillStyle = "#f4cc68";
+  context.fillStyle = "#ffd700";
   if (partLabel.trim()) context.fillText(partLabel.toUpperCase(), width / 2, layout.partTop);
 
   context.font = `900 ${layout.titleFontSize}px "Arial Black", Arial, sans-serif`;
   context.shadowColor = "rgba(0, 0, 0, 0.7)";
   context.shadowBlur = 4;
   layout.lines.forEach((line, index) => {
-    context.fillStyle = index === 0 ? "#fff" : "#f4cc68";
+    context.fillStyle = "#ffd700";
     context.fillText(line, width / 2, layout.titleTop + layout.lineHeight * index, layout.maxWidth);
   });
   context.shadowBlur = 0;

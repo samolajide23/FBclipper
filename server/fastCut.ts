@@ -450,12 +450,12 @@ function createCutArgs(
     }
     if (overlayFiles.partPath) {
       filters.push(
-        `drawtext=fontfile='${escapeFilterPath(overlayFiles.fontPath)}':textfile='${escapeFilterPath(overlayFiles.partPath)}':fontcolor=0xf4cc68:fontsize=${partSize}:x=(w-text_w)/2:y=${Math.round(height * overlayFiles.layout.partTopRatio)}:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
+        `drawtext=fontfile='${escapeFilterPath(overlayFiles.fontPath)}':textfile='${escapeFilterPath(overlayFiles.partPath)}':fontcolor=0xffd700:fontsize=${partSize}:x=(w-text_w)/2:y=${Math.round(height * overlayFiles.layout.partTopRatio)}:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
       );
     }
     overlayFiles.titlePaths.forEach((path, index) => {
       filters.push(
-        `drawtext=fontfile='${escapeFilterPath(overlayFiles.fontPath)}':textfile='${escapeFilterPath(path)}':fontcolor=${index === 0 ? "white" : "0xf4cc68"}:fontsize=${titleSize}:x=(w-text_w)/2:y=${Math.round(height * overlayFiles.layout.titleTopRatio + index * titleSize * 1.12)}:borderw=1:bordercolor=black@0.45:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
+        `drawtext=fontfile='${escapeFilterPath(overlayFiles.fontPath)}':textfile='${escapeFilterPath(path)}':fontcolor=0xffd700:fontsize=${titleSize}:x=(w-text_w)/2:y=${Math.round(height * overlayFiles.layout.titleTopRatio + index * titleSize * 1.12)}:borderw=1:bordercolor=black@0.45:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
       );
     });
   }

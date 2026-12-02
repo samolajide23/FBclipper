@@ -395,9 +395,9 @@ function createCutArgs(sourcePath, outputPath, start, end, layout, partPath, tit
     "format=yuv420p",
     `drawbox=x=0:y=0:w=iw:h=${Math.round(layout.topBandHeight)}:color=0x050914@0.88:t=fill`,
     `drawbox=x=0:y=${Math.round(layout.bottomBandTop)}:w=iw:h=${Math.round(OUTPUT_HEIGHT - layout.bottomBandTop)}:color=0x050914@0.88:t=fill`,
-    `drawtext=fontfile='${escapeFilterPath(fontPath)}':textfile='${escapeFilterPath(partPath)}':fontcolor=0xf4cc68:fontsize=${Math.round(OUTPUT_WIDTH * 0.032)}:x=(w-text_w)/2:y=${Math.round(layout.partTop)}:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
+    `drawtext=fontfile='${escapeFilterPath(fontPath)}':textfile='${escapeFilterPath(partPath)}':fontcolor=0xffd700:fontsize=${Math.round(OUTPUT_WIDTH * 0.032)}:x=(w-text_w)/2:y=${Math.round(layout.partTop)}:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
     ...titlePaths.map((path, index) =>
-      `drawtext=fontfile='${escapeFilterPath(fontPath)}':textfile='${escapeFilterPath(path)}':fontcolor=${index === 0 ? "white" : "0xf4cc68"}:fontsize=${layout.titleFontSize}:x=(w-text_w)/2:y=${Math.round(layout.titleTop + index * layout.titleFontSize * 1.12)}:borderw=1:bordercolor=black@0.45:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
+      `drawtext=fontfile='${escapeFilterPath(fontPath)}':textfile='${escapeFilterPath(path)}':fontcolor=0xffd700:fontsize=${layout.titleFontSize}:x=(w-text_w)/2:y=${Math.round(layout.titleTop + index * layout.titleFontSize * 1.12)}:borderw=1:bordercolor=black@0.45:shadowcolor=black@0.8:shadowx=0:shadowy=2`,
     ),
   ];
   return [
