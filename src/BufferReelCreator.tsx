@@ -11,6 +11,11 @@ import {
   suggestClipLength,
 } from "./youtube";
 import type { VideoSection } from "./youtube";
+import {
+  CLIP_SCHEDULE_INTERVAL_MS,
+  CLIP_SCHEDULE_START_DELAY_MS,
+  createSameDayClipSchedule,
+} from "./schedule";
 
 /* ─── Types ─── */
 
@@ -480,6 +485,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       return;
     }
 
+    const submittedAt = new Date();
     let firstAt: Date | null = null;
     if (scheduleAt) {
       const parsed = new Date(scheduleAt);
@@ -490,12 +496,31 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       firstAt = parsed;
     }
 
+    if (!saveToDraft) {
+      const expectedStart = firstAt ?? new Date(submittedAt.getTime() + CLIP_SCHEDULE_START_DELAY_MS);
+      if (firstAt && firstAt.getTime() < submittedAt.getTime() + CLIP_SCHEDULE_START_DELAY_MS) {
+        setError("Choose a start time at least five minutes from now so uploads can finish first.");
+        return;
+      }
+      if (!firstAt && expectedStart.toDateString() !== submittedAt.toDateString()) {
+        setError("There isn't enough time left today to schedule every clip. Choose a future start time or try again tomorrow.");
+        return;
+      }
+      try {
+        createSameDayClipSchedule(expectedStart, pending.length);
+      } catch {
+        setError("All pending clips must fit on the selected day at two-minute intervals.");
+        return;
+      }
+    }
+
     setError("");
     setNotice("");
     setSending({ position: 0, total: pending.length * channels.length });
 
     try {
       let position = 0;
+      const uploadedKeys = new Map<number, string>();
       for (const section of pending) {
         const presign = await readJson<{ key: string; uploadUrl: string }>(
           await fetch("/api/presign", { method: "POST" }),
@@ -511,20 +536,45 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
           throw new Error("The browser couldn't upload the clip. Check the R2 bucket's CORS settings.");
         }
         if (!upload.ok) throw new Error(`The clip upload was refused (${upload.status}).`);
+        uploadedKeys.set(section.index, presign.key);
+      }
 
+      let scheduledTimes: Date[] | null = null;
+      if (!saveToDraft) {
+        firstAt ??= new Date(Date.now() + CLIP_SCHEDULE_START_DELAY_MS);
+        if (!scheduleAt && firstAt.toDateString() !== submittedAt.toDateString()) {
+          throw new Error("The upload took past midnight, so the clips can't be scheduled for today. Try again.");
+        }
+        if (firstAt.getTime() < Date.now() + 60_000) {
+          throw new Error("The selected start time passed while the clips were uploading. Choose a later time.");
+        }
+        try {
+          scheduledTimes = createSameDayClipSchedule(firstAt, pending.length);
+        } catch {
+          throw new Error("All pending clips must fit on the selected day at two-minute intervals. Choose an earlier start time or send fewer clips.");
+        }
+      }
+
+      for (const [pendingIndex, section] of pending.entries()) {
+        const key = uploadedKeys.get(section.index);
+        if (!key) throw new Error("The clip upload didn't return a valid reference.");
         for (const channel of channels) {
           position += 1;
           setSending({ position, total: pending.length * channels.length });
           const body: Record<string, string> = {
-            key: presign.key,
+            key,
             channelId: channel.id,
             service: channel.service,
             text: clipText(section.index),
             durationSeconds: String(section.end - section.start),
           };
           if (saveToDraft) body.saveToDraft = "true";
-          if (firstAt) {
+          if (saveToDraft && firstAt) {
             const when = new Date(firstAt.getTime() + (section.index - 1) * (section.end - section.start) * 1000);
+            body.scheduleAt = when.toISOString();
+          } else if (scheduledTimes) {
+            const when = scheduledTimes[pendingIndex];
+            if (!when) throw new Error("A clip schedule could not be calculated.");
             body.scheduleAt = when.toISOString();
           }
           await readJson<{ success?: boolean }>(
@@ -542,9 +592,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       setNotice(
         saveToDraft
           ? `${pending.length} clips saved as drafts across ${channels.length} Buffer channels.`
-          : firstAt
-            ? `${pending.length} clips scheduled across ${channels.length} Buffer channels, starting ${firstAt.toLocaleString()}.`
-            : `${pending.length} clips added to ${channels.length} Buffer channel queues.`,
+          : `${pending.length} clips scheduled across ${channels.length} Buffer channels, starting ${firstAt?.toLocaleString()} at ${CLIP_SCHEDULE_INTERVAL_MS / 60_000}-minute intervals.`,
       );
       if (saveToDraft) onMarkDone();
     } catch (caught) {
@@ -706,7 +754,12 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
             <div className="reel-send-heading"><div><h2>Ready to send</h2><p>{readySections.length} clips · {channels.length} channels{sent.length > 0 ? ` · ${sent.length} sent` : ""}</p></div><span className={`reel-connection${channels.length ? " reel-connection-on" : ""}`}><i />{channels.length ? "Buffer connected" : "Buffer offline"}</span></div>
 
             <div className="reel-platform-fit">{platformGroups.map((group) => <p key={group.service}>{serviceLabel(group.service)} · {group.channels.length} channel{group.channels.length === 1 ? "" : "s"} · {platformEligible(group.service) ? "clip length fits" : group.service === "tiktok" ? "over TikTok’s 10-minute limit" : "Facebook video limit"}</p>)}</div>
-            <details className="reel-schedule"><summary>Schedule for later</summary><label htmlFor="reel-schedule">Start time</label><input id="reel-schedule" type="datetime-local" value={scheduleAt} onChange={(event) => setScheduleAt(event.target.value)} /></details>
+            <details className="reel-schedule">
+              <summary>Schedule for later</summary>
+              <label htmlFor="reel-schedule">Start time</label>
+              <input id="reel-schedule" type="datetime-local" value={scheduleAt} onChange={(event) => setScheduleAt(event.target.value)} />
+              <small>Parts are scheduled two minutes apart and stay on the selected date. Without a custom time, scheduling starts today after uploads finish.</small>
+            </details>
 
             <div className="reel-send-actions">
               <button
