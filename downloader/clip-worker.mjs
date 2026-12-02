@@ -27,10 +27,13 @@ function sendJson(res, status, body) {
 
 function setCors(req, res) {
   const origin = req.headers.origin;
-  const allowedOrigins = (process.env.CLIP_APP_ORIGINS ?? "")
-    .split(",")
-    .map((entry) => entry.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
+  const allowedOrigins = [
+    "https://fbclipper.vercel.app",
+    ...(process.env.CLIP_APP_ORIGINS ?? "")
+      .split(",")
+      .map((entry) => entry.trim().replace(/\/+$/, ""))
+      .filter(Boolean),
+  ];
   if (typeof origin !== "string" || !allowedOrigins.includes(origin.replace(/\/+$/, ""))) {
     return false;
   }
