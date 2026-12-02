@@ -1687,6 +1687,18 @@ body {
 
 .wordmark { color: var(--ink); }
 .wordmark-icon { border-radius: 10px; background: #e5eee5; }
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.topbar-external {
+  color: var(--green);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.topbar-external:hover { text-decoration: underline; }
 .topbar-note {
   padding: 7px 11px;
   border: 1px solid #e3e9e3;
@@ -2080,6 +2092,8 @@ body {
 @media (max-width: 520px) {
   .page-shell { padding: 0 16px; }
   .topbar { height: 66px; }
+  .topbar-right { gap: 7px; }
+  .topbar-external { font-size: 10px; }
   .project-home-heading h1, .project-titlebar h1 { font-size: 34px; }
   .project-titlebar { align-items: flex-start; }
   .project-toolbar { margin-bottom: 22px; }

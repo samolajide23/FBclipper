@@ -113,7 +113,17 @@ export default function App() {
           <span className="wordmark-icon"><PlayIcon /></span>
           still<span className="wordmark-period">.</span>
         </a>
-        <span className="topbar-note">VIDEO STUDIO</span>
+        <div className="topbar-right">
+          <a
+            className="topbar-external"
+            href="https://yt-mp4.net"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            YTMP4
+          </a>
+          <span className="topbar-note">VIDEO STUDIO</span>
+        </div>
       </header>
 
       {activeProject && location.id ? (
