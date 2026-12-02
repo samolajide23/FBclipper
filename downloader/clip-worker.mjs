@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { spawn } from "node:child_process";
 
 const MAX_SOURCE_BYTES = 500 * 1024 * 1024;
+const MAX_TITLE_OVERLAY_BYTES = 1024 * 1024;
 const MAX_CLIP_SECONDS = 600;
 const MAX_CLIPS = 100;
 const MAX_ACTIVE_SESSIONS = 4;
@@ -56,7 +57,7 @@ async function readJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 16 * 1024) throw new Error("Request body too large.");
+    if (size > 2 * 1024 * 1024) throw new Error("Request body too large.");
     chunks.push(chunk);
   }
   const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -216,6 +217,13 @@ async function cutClip(req, res, id, session) {
   const sourceWidth = Number(body.sourceWidth);
   const sourceHeight = Number(body.sourceHeight);
   const title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim() : "";
+  const titleOverlay = body.titleOverlayPng === undefined
+    ? null
+    : decodeTitleOverlay(body.titleOverlayPng);
+  if (body.titleOverlayPng !== undefined && !titleOverlay) {
+    sendJson(res, 400, { error: "The title overlay is invalid." });
+    return;
+  }
   const partIndex = Number(body.partIndex);
   const partCount = Number(body.partCount);
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - start > MAX_CLIP_SECONDS) {
@@ -241,28 +249,29 @@ async function cutClip(req, res, id, session) {
     return;
   }
 
-  const fontPath = findFontPath();
-  if (!fontPath) {
+  const fontPath = titleOverlay ? null : findFontPath();
+  if (!titleOverlay && !fontPath) {
     sendJson(res, 503, { error: "The clip worker does not have a bold font installed." });
     return;
   }
 
   session.cutting = true;
   const outputPath = join(session.directory, `clip-${randomUUID()}.mp4`);
-  const titleLines = calculateTitleLayout(
-    title,
-    OUTPUT_WIDTH,
-    OUTPUT_HEIGHT,
-    sourceWidth,
-    sourceHeight,
-    true,
-  );
+  const titleLines = titleOverlay
+    ? { lines: [] }
+    : calculateTitleLayout(title, OUTPUT_WIDTH, OUTPUT_HEIGHT, sourceWidth, sourceHeight, true);
   const partLabel = `PART ${partIndex}/${partCount}`;
-  const partPath = join(session.directory, `part-${randomUUID()}.txt`);
+  const partPath = titleOverlay ? null : join(session.directory, `part-${randomUUID()}.txt`);
   const titlePaths = titleLines.lines.map(() => join(session.directory, `title-${randomUUID()}.txt`));
+  const titleOverlayPath = titleOverlay ? join(session.directory, `title-overlay-${randomUUID()}.png`) : null;
 
   try {
-    await writeFile(partPath, partLabel, { encoding: "utf8", flag: "wx" });
+    if (titleOverlay && titleOverlayPath) {
+      await writeFile(titleOverlayPath, titleOverlay, { flag: "wx" });
+    }
+    if (partPath) {
+      await writeFile(partPath, partLabel, { encoding: "utf8", flag: "wx" });
+    }
     for (let index = 0; index < titleLines.lines.length; index += 1) {
       await writeFile(titlePaths[index], titleLines.lines[index], { encoding: "utf8", flag: "wx" });
     }
@@ -276,6 +285,7 @@ async function cutClip(req, res, id, session) {
       partPath,
       titlePaths,
       fontPath,
+      titleOverlayPath,
     ));
 
     const output = await stat(outputPath);
@@ -306,7 +316,8 @@ async function cutClip(req, res, id, session) {
     session.cutting = false;
     await rm(outputPath, { force: true });
     await Promise.all([
-      rm(partPath, { force: true }),
+      ...(partPath ? [rm(partPath, { force: true })] : []),
+      ...(titleOverlayPath ? [rm(titleOverlayPath, { force: true })] : []),
       ...titlePaths.map((path) => rm(path, { force: true })),
     ]);
   }
@@ -386,7 +397,22 @@ function escapeFilterPath(path) {
     .replace(/,/g, "\\,");
 }
 
-function createCutArgs(sourcePath, outputPath, start, end, layout, partPath, titlePaths, fontPath) {
+function createCutArgs(sourcePath, outputPath, start, end, layout, partPath, titlePaths, fontPath, titleOverlayPath) {
+  if (titleOverlayPath) {
+    return [
+      "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+      "-ss", start.toFixed(3), "-i", sourcePath,
+      "-loop", "1", "-framerate", "30", "-i", titleOverlayPath,
+      "-t", (end - start).toFixed(3),
+      "-map", "[outv]", "-map", "0:a:0?",
+      "-filter_complex",
+      `[0:v]scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease,pad=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:(ow-iw)/2:(oh-ih)/2:black,fps=30,setsar=1,format=yuv420p[base];[1:v]scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT},format=rgba[title];[base][title]overlay=0:0:shortest=1,format=yuv420p[outv]`,
+      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+      "-c:a", "copy", "-movflags", "+faststart",
+      outputPath,
+    ];
+  }
+
   const filters = [
     `scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease`,
     `pad=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:(ow-iw)/2:(oh-ih)/2:black`,
@@ -410,6 +436,23 @@ function createCutArgs(sourcePath, outputPath, start, end, layout, partPath, tit
     "-c:a", "copy", "-movflags", "+faststart",
     outputPath,
   ];
+}
+
+function decodeTitleOverlay(value) {
+  if (typeof value !== "string") return null;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return null;
+  const base64 = match[1];
+  const image = Buffer.from(base64, "base64");
+  if (
+    image.length < 24
+    || image.length > MAX_TITLE_OVERLAY_BYTES
+    || image.toString("base64") !== base64
+    || !image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    || image.readUInt32BE(16) !== 1080
+    || image.readUInt32BE(20) !== 1920
+  ) return null;
+  return image;
 }
 
 function runFfmpeg(executable, args) {

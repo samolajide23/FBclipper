@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { drawTitlePreview, ReelClipProcessor } from "./clipProcessor";
+import {
+  createTitleOverlayPngDataUrl,
+  drawTitlePreview,
+  ReelClipProcessor,
+} from "./clipProcessor";
 import {
   CLIP_LENGTH_OPTIONS,
   createVideoSections,
@@ -163,6 +167,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
 
   const [caption, setCaption] = useState("");
   const [captionTouched, setCaptionTouched] = useState(false);
+  const [hookWords, setHookWords] = useState("");
   const [scheduleAt, setScheduleAt] = useState("");
 
   const [buffer, setBuffer] = useState<BufferStatus | null>(null);
@@ -250,8 +255,9 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       caption.trim(),
       `PART 1/${Math.max(sectionList.length, 1)}`,
       sourceDimensions ?? { width: 16, height: 9 },
+      hookWords,
     );
-  }, [caption, sectionList.length, sourceDimensions]);
+  }, [caption, hookWords, sectionList.length, sourceDimensions]);
 
   // A new video picks a target that creates equal parts near five minutes.
   useEffect(() => {
@@ -353,6 +359,13 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       setSourceDimensions({ width: metadata.width, height: metadata.height });
     }
 
+    const partLabel = `PART ${section.index}/${sectionList.length}`;
+    const titleOverlayPng = await createTitleOverlayPngDataUrl(
+      caption.trim(),
+      partLabel,
+      videoMetadata,
+      hookWords,
+    );
     const localFastCut = window.location.hostname === "localhost"
       || window.location.hostname === "127.0.0.1";
     if (localFastCut) {
@@ -385,6 +398,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
             sourceHeight: videoMetadata.height,
             partIndex: section.index,
             partCount: sectionList.length,
+            titleOverlayPng,
           }),
         });
         if (!response.ok) throw new Error("Local FFmpeg couldn't create the clip.");
@@ -472,6 +486,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
             sourceHeight: videoMetadata.height,
             partIndex: section.index,
             partCount: sectionList.length,
+            titleOverlayPng,
           }),
         });
       } catch {
@@ -499,10 +514,10 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     setBusy({ index: section.index, label: "Preparing vertical clip", progress: 0 });
     const vertical = await processor.createClip(file, null, section, (progress) => {
       setBusy({ index: section.index, label: "Vertical export", progress });
-    }, "vertical", caption.trim(), `PART ${section.index}/${sectionList.length}`, {
+    }, "vertical", caption.trim(), partLabel, {
       width: videoMetadata.width,
       height: videoMetadata.height,
-    });
+    }, hookWords);
     setClips((current) => ({ ...current, [section.index]: vertical }));
   }
 
@@ -683,7 +698,18 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
                   setCaptionTouched(true);
                 }}
               />
-              <small id="reel-caption-help">Preview updates as you type. The caption is burned into the video, and the part number appears below it. Re-cut ready clips after changing the caption.</small>
+              <small id="reel-caption-help">White (#FFFFFF) is the main headline; hook words are bright yellow (#FFD600). Re-cut ready clips after changing the caption or hook words.</small>
+              <label htmlFor="reel-hook-words">Highlight hook words (comma-separated)</label>
+              <input
+                id="reel-hook-words"
+                type="text"
+                placeholder="e.g. suddenly, important"
+                maxLength={200}
+                value={hookWords}
+                aria-describedby="reel-hook-words-help"
+                onChange={(event) => setHookWords(event.target.value)}
+              />
+              <small id="reel-hook-words-help">Matching whole words are highlighted; other title text stays white.</small>
             </div>
             <aside className="reel-title-preview">
               <strong>Live preview · clip 1</strong>

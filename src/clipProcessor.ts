@@ -10,6 +10,7 @@ import {
 } from "mediabunny";
 import type { VideoSample } from "mediabunny";
 import type { VideoSection } from "./youtube";
+import { parseHookWords, splitTitleLine } from "./titleHighlight";
 
 const REEL_WIDTH = 1080;
 const REEL_HEIGHT = 1920;
@@ -36,6 +37,7 @@ export class ReelClipProcessor {
     title = "",
     partLabel = "",
     sourceDimensions?: { width: number; height: number },
+    hookWords = "",
   ): Promise<Blob> {
     if (
       (mode !== "quick" || title.trim() || partLabel.trim())
@@ -69,7 +71,7 @@ export class ReelClipProcessor {
         target,
       });
       const titleOverlay = title.trim() || partLabel.trim()
-        ? createTitleOverlay(width, height, title, partLabel, sourceDimensions ?? { width, height })
+        ? createTitleOverlay(width, height, title, partLabel, sourceDimensions ?? { width, height }, hookWords)
         : null;
 
       let conversion: Conversion;
@@ -209,6 +211,7 @@ export function drawTitlePreview(
   title: string,
   partLabel: string,
   sourceDimensions: { width: number; height: number },
+  hookWords = "",
 ): void {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Could not create the title preview.");
@@ -233,7 +236,38 @@ export function drawTitlePreview(
   context.fillRect(width * 0.2, bounds.top + sceneHeight * 0.27, width * 0.6, sceneHeight * 0.04);
 
   const layout = calculateTitleOverlayLayout(context, width, height, title, partLabel, sourceDimensions);
-  paintTitleOverlay(context, width, height, partLabel, layout);
+  paintTitleOverlay(context, width, height, partLabel, layout, hookWords);
+}
+
+export async function createTitleOverlayPngDataUrl(
+  title: string,
+  partLabel: string,
+  sourceDimensions: { width: number; height: number },
+  hookWords: string,
+): Promise<string> {
+  const canvas = document.createElement("canvas");
+  canvas.width = REEL_WIDTH;
+  canvas.height = REEL_HEIGHT;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Could not create the title overlay.");
+
+  const layout = calculateTitleOverlayLayout(context, canvas.width, canvas.height, title, partLabel, sourceDimensions);
+  paintTitleOverlay(context, canvas.width, canvas.height, partLabel, layout, hookWords);
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((result) => {
+      if (result) resolve(result);
+      else reject(new Error("Could not encode the title overlay."));
+    }, "image/png");
+  });
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Could not read the title overlay."));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read the title overlay."));
+    reader.readAsDataURL(blob);
+  });
 }
 
 function createTitleOverlay(
@@ -242,6 +276,7 @@ function createTitleOverlay(
   title: string,
   partLabel: string,
   sourceDimensions: { width: number; height: number },
+  hookWords: string,
 ): (sample: VideoSample) => HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -254,7 +289,7 @@ function createTitleOverlay(
     context.fillStyle = "#000";
     context.fillRect(0, 0, width, height);
     sample.draw(context, 0, 0, width, height);
-    paintTitleOverlay(context, width, height, partLabel, layout);
+    paintTitleOverlay(context, width, height, partLabel, layout, hookWords);
     return canvas;
   };
 }
@@ -313,6 +348,7 @@ function paintTitleOverlay(
   height: number,
   partLabel: string,
   layout: TitleOverlayLayout,
+  hookWords: string,
 ): void {
   context.fillStyle = "rgba(5, 9, 20, 0.88)";
   context.fillRect(0, 0, width, layout.topBandHeight);
@@ -327,9 +363,16 @@ function paintTitleOverlay(
   context.font = `900 ${layout.titleFontSize}px "Arial Black", Arial, sans-serif`;
   context.shadowColor = "rgba(0, 0, 0, 0.7)";
   context.shadowBlur = 4;
+  const words = parseHookWords(hookWords);
+  context.textAlign = "left";
   layout.lines.forEach((line, index) => {
-    context.fillStyle = "#ffd700";
-    context.fillText(line, width / 2, layout.titleTop + layout.lineHeight * index, layout.maxWidth);
+    const runs = splitTitleLine(line, words);
+    let x = width / 2 - context.measureText(line).width / 2;
+    for (const run of runs) {
+      context.fillStyle = run.highlighted ? "#ffd600" : "#ffffff";
+      context.fillText(run.text, x, layout.titleTop + layout.lineHeight * index);
+      x += context.measureText(run.text).width;
+    }
   });
   context.shadowBlur = 0;
 }

@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { sendJson } from "./core.js";
 
 const MAX_SOURCE_BYTES = 500 * 1024 * 1024;
+const MAX_TITLE_OVERLAY_BYTES = 1024 * 1024;
 const SOURCE_TTL_MS = 30 * 60 * 1000;
 const SOFTWARE_WIDTH = 720;
 const SOFTWARE_HEIGHT = 1280;
@@ -123,6 +124,13 @@ export async function handleFastCut(
     sendJson(res, 400, { error: "Keep the clip title to 200 characters or fewer." });
     return;
   }
+  const titleOverlay = body.titleOverlayPng === undefined
+    ? null
+    : decodeTitleOverlay(body.titleOverlayPng);
+  if (body.titleOverlayPng !== undefined && !titleOverlay) {
+    sendJson(res, 400, { error: "The title overlay is invalid." });
+    return;
+  }
   const partIndex = body.partIndex === undefined ? null : Number(body.partIndex);
   const partCount = body.partCount === undefined ? null : Number(body.partCount);
   if (
@@ -151,9 +159,9 @@ export async function handleFastCut(
 
   const outputPath = join(source.directory, `clip-${randomUUID()}.mp4`);
   const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
-  const hasOverlay = Boolean(title || partLabel);
-  const fontPath = hasOverlay ? findFontPath() : null;
-  if (hasOverlay && !fontPath) {
+  const hasOverlay = Boolean(title || partLabel || titleOverlay);
+  const fontPath = hasOverlay && !titleOverlay ? findFontPath() : null;
+  if (hasOverlay && !titleOverlay && !fontPath) {
     sendJson(res, 503, { error: "No bold font is available for rendering the clip title." });
     return;
   }
@@ -161,11 +169,14 @@ export async function handleFastCut(
   const hardwareEncoder = await hardwareEncoderPromise;
   const width = hardwareEncoder ? HARDWARE_WIDTH : SOFTWARE_WIDTH;
   const height = hardwareEncoder ? HARDWARE_HEIGHT : SOFTWARE_HEIGHT;
-  const titleLayout = calculateFfmpegTitleLayout(title, width, height, sourceWidth, sourceHeight, Boolean(partLabel));
-  const titleLines = titleLayout.lines;
+  const titleLayout = titleOverlay
+    ? null
+    : calculateFfmpegTitleLayout(title, width, height, sourceWidth, sourceHeight, Boolean(partLabel));
+  const titleLines = titleLayout?.lines ?? [];
   const partPath = partLabel ? join(source.directory, `part-${randomUUID()}.txt`) : null;
   const titlePaths = titleLines.map(() => join(source.directory, `title-${randomUUID()}.txt`));
-  const overlayFiles = hasOverlay && fontPath
+  const titleOverlayPath = titleOverlay ? join(source.directory, `title-overlay-${randomUUID()}.png`) : null;
+  const overlayFiles = hasOverlay && fontPath && titleLayout
     ? {
         partPath,
         titlePaths,
@@ -182,6 +193,9 @@ export async function handleFastCut(
   let encoder = hardwareEncoder ?? "libx264";
 
   try {
+    if (titleOverlay && titleOverlayPath) {
+      await writeFile(titleOverlayPath, titleOverlay, { flag: "wx" });
+    }
     if (partPath) {
       await writeFile(partPath, partLabel, { encoding: "utf8", flag: "wx" });
     }
@@ -200,6 +214,7 @@ export async function handleFastCut(
           HARDWARE_HEIGHT,
           hardwareEncoderArgs(hardwareEncoder),
           overlayFiles,
+          titleOverlayPath,
         ));
       } catch (error) {
         console.warn(`Local ${hardwareEncoder} encoding failed; retrying with libx264.`, error);
@@ -213,6 +228,7 @@ export async function handleFastCut(
           SOFTWARE_HEIGHT,
           ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"],
           overlayFiles,
+          titleOverlayPath,
         ));
       }
     } else {
@@ -225,6 +241,7 @@ export async function handleFastCut(
         SOFTWARE_HEIGHT,
         ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"],
         overlayFiles,
+        titleOverlayPath,
       ));
     }
 
@@ -252,6 +269,7 @@ export async function handleFastCut(
     await Promise.all([
       ...(partPath ? [rm(partPath, { force: true })] : []),
       ...titlePaths.map((path) => rm(path, { force: true })),
+      ...(titleOverlayPath ? [rm(titleOverlayPath, { force: true })] : []),
     ]);
   }
 }
@@ -431,6 +449,7 @@ function createCutArgs(
       bottomBandRatio: number;
     };
   } | null,
+  titleOverlayPath: string | null,
 ): string[] {
   const filters = [
     `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
@@ -459,15 +478,23 @@ function createCutArgs(
       );
     });
   }
-  const filter = [
-    ...filters,
-  ].join(",");
+  const inputArgs = ["-ss", start.toFixed(3), "-i", sourcePath];
+  const mapArgs = ["-map", "0:v:0", "-map", "0:a:0?"];
+  let filterArgs = ["-vf", filters.join(",")];
+  if (titleOverlayPath) {
+    inputArgs.push("-loop", "1", "-framerate", "30", "-i", titleOverlayPath);
+    filterArgs = [
+      "-filter_complex",
+      `[0:v]${filters.join(",")}[base];[1:v]scale=${width}:${height},format=rgba[title];[base][title]overlay=0:0:shortest=1,format=yuv420p[outv]`,
+    ];
+    mapArgs.splice(0, mapArgs.length, "-map", "[outv]", "-map", "0:a:0?");
+  }
   return [
     "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-    "-ss", start.toFixed(3), "-i", sourcePath,
+    ...inputArgs,
     "-t", (end - start).toFixed(3),
-    "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", filter,
+    ...mapArgs,
+    ...filterArgs,
     ...videoEncoderArgs,
     "-c:a", "copy", "-movflags", "+faststart",
     outputPath,
@@ -480,14 +507,32 @@ async function readSmallJson(req: IncomingMessage): Promise<Record<string, unkno
   for await (const chunk of req) {
     const bytes = chunk as Buffer;
     size += bytes.length;
-    if (size > 16 * 1024) throw new Error("Request is too large.");
+    if (size > 2 * 1024 * 1024) throw new Error("Request is too large.");
     chunks.push(bytes);
   }
+
   const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Request is invalid.");
   }
   return value as Record<string, unknown>;
+}
+
+function decodeTitleOverlay(value: unknown): Buffer | null {
+  if (typeof value !== "string") return null;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return null;
+  const base64 = match[1];
+  const image = Buffer.from(base64, "base64");
+  if (
+    image.length < 24
+    || image.length > MAX_TITLE_OVERLAY_BYTES
+    || image.toString("base64") !== base64
+    || !image.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    || image.readUInt32BE(16) !== HARDWARE_WIDTH
+    || image.readUInt32BE(20) !== HARDWARE_HEIGHT
+  ) return null;
+  return image;
 }
 
 function runFfmpeg(executable: string, args: string[]): Promise<void> {
