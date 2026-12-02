@@ -1,0 +1,252 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  MEDIA_CONFIG_ERROR,
+  bufferApiKey,
+  callDownloader,
+  downloaderConfigured,
+  clipExists,
+  clipPublicUrl,
+  createBufferPost,
+  getBufferChannels,
+  getBufferOrgs,
+  isClipKey,
+  mediaConfigured,
+  presignClipUpload,
+  readJsonBody,
+  readString,
+  sendJson,
+} from "./core.js";
+
+export function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
+  sendJson(res, 200, {
+    ok: true,
+    mediaConfigured,
+    bufferConfigured: Boolean(bufferApiKey),
+    downloaderConfigured,
+  });
+}
+
+const YOUTUBE_URL = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i;
+const DOWNLOADER_OFF = "Link downloads aren't configured. Set DOWNLOADER_URL to your downloader service.";
+
+export async function handleYouTubeStart(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!downloaderConfigured) {
+    sendJson(res, 503, { error: DOWNLOADER_OFF });
+    return;
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch {
+    sendJson(res, 400, { error: "The request body is too large." });
+    return;
+  }
+
+  const url = readString(body.url);
+  if (!YOUTUBE_URL.test(url)) {
+    sendJson(res, 400, { error: "That isn't a YouTube link." });
+    return;
+  }
+
+  try {
+    const response = await callDownloader("/download", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    });
+    const data = (await response.json().catch(() => null)) as
+      | { jobId?: string; error?: string }
+      | null;
+
+    if (!response.ok || !data?.jobId) {
+      sendJson(res, response.status === 400 ? 400 : 502, {
+        error: data?.error ?? "The download service refused that link.",
+      });
+      return;
+    }
+
+    sendJson(res, 202, { jobId: data.jobId });
+  } catch {
+    console.error("Download service unreachable");
+    sendJson(res, 502, { error: "Could not reach the download service." });
+  }
+}
+
+export async function handleYouTubeJob(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!downloaderConfigured) {
+    sendJson(res, 503, { error: DOWNLOADER_OFF });
+    return;
+  }
+
+  const requestUrl = new URL(req.url ?? "/", "http://localhost");
+  const id = requestUrl.searchParams.get("id") ?? "";
+  if (!/^[a-f0-9-]{36}$/i.test(id)) {
+    sendJson(res, 400, { error: "Unknown download." });
+    return;
+  }
+
+  try {
+    const response = await callDownloader(`/job/${id}`);
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      sendJson(res, response.status, data ?? { error: "Unknown download." });
+      return;
+    }
+    sendJson(res, 200, data);
+  } catch {
+    console.error("Download service unreachable");
+    sendJson(res, 502, { error: "Could not reach the download service." });
+  }
+}
+
+export async function handleStatus(
+  _req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!bufferApiKey) {
+    sendJson(res, 503, { error: "Buffer API key not configured." });
+    return;
+  }
+
+  try {
+    const orgs = await getBufferOrgs();
+    if (orgs.length === 0) {
+      sendJson(res, 200, {
+        connected: false,
+        channels: [],
+        selectedChannelId: null,
+        mediaConfigured,
+        downloaderConfigured,
+      });
+      return;
+    }
+
+    const channels = await getBufferChannels(orgs[0].id);
+    const supportedChannels = channels.filter((channel) => ["facebook", "tiktok"].includes(channel.service));
+
+    sendJson(res, 200, {
+      connected: true,
+      channels: supportedChannels.map((channel) => ({
+        id: channel.id,
+        name: channel.displayName || channel.name,
+        displayName: channel.displayName ?? channel.name,
+        service: channel.service,
+      })),
+      selectedChannelId: supportedChannels[0]?.id ?? null,
+      mediaConfigured,
+      downloaderConfigured,
+    });
+  } catch (error) {
+    console.error("Buffer status error:", error instanceof Error ? error.message : "Unknown");
+    sendJson(res, 502, { error: "Could not reach the Buffer API." });
+  }
+}
+
+export async function handlePresign(
+  _req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!mediaConfigured) {
+    sendJson(res, 503, { error: MEDIA_CONFIG_ERROR });
+    return;
+  }
+
+  try {
+    sendJson(res, 200, await presignClipUpload());
+  } catch (error) {
+    console.error("Presign error:", error instanceof Error ? error.message : "Unknown");
+    sendJson(res, 502, { error: "Could not prepare the clip upload." });
+  }
+}
+
+export async function handlePublish(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!bufferApiKey) {
+    sendJson(res, 503, { error: "Buffer API key not configured." });
+    return;
+  }
+  if (!mediaConfigured) {
+    sendJson(res, 503, { error: MEDIA_CONFIG_ERROR });
+    return;
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch {
+    sendJson(res, 400, { error: "The request body is too large." });
+    return;
+  }
+
+  const key = readString(body.key);
+  const channelId = readString(body.channelId);
+  const service = readString(body.service);
+  const durationSeconds = Number(body.durationSeconds);
+  const text = readString(body.text) || "New reel";
+  const scheduleAt = readString(body.scheduleAt);
+  const saveToDraft = body.saveToDraft === true || readString(body.saveToDraft) === "true";
+
+  if (!isClipKey(key)) {
+    sendJson(res, 400, { error: "That clip reference isn't valid." });
+    return;
+  }
+  if (!channelId) {
+    sendJson(res, 400, { error: "Select a supported Buffer channel to publish to." });
+    return;
+  }
+  if (!["facebook", "tiktok"].includes(service)) {
+    sendJson(res, 400, { error: "Choose a Facebook or TikTok channel." });
+    return;
+  }
+
+  let dueAt: string | null = null;
+  if (scheduleAt) {
+    const when = new Date(scheduleAt);
+    if (Number.isNaN(when.getTime())) {
+      sendJson(res, 400, { error: "That schedule time isn't a valid date." });
+      return;
+    }
+    if (when.getTime() < Date.now() + 60_000) {
+      sendJson(res, 400, { error: "Pick a schedule time at least a minute from now." });
+      return;
+    }
+    dueAt = when.toISOString();
+  }
+
+  try {
+    if (!(await clipExists(key))) {
+      sendJson(res, 400, { error: "The clip hasn't finished uploading yet." });
+      return;
+    }
+
+    const result = await createBufferPost({
+      channelId,
+      service,
+      text,
+      mediaUrl: clipPublicUrl(key),
+      durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : 0,
+      dueAt,
+      saveToDraft,
+    });
+
+    if (result.error) {
+      sendJson(res, 400, { error: result.error });
+      return;
+    }
+
+    // The object is kept: Buffer downloads the file after the mutation returns.
+    sendJson(res, 200, { success: true, postId: result.postId, scheduledFor: dueAt });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Publishing failed.";
+    console.error("Buffer publish error:", message);
+    sendJson(res, 502, { error: message });
+  }
+}

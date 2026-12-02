@@ -63,15 +63,45 @@ export function createVideoSections(
     return [];
   }
 
-  const sections: VideoSection[] = [];
-  for (let start = 0; start < durationSeconds; start += sectionLengthSeconds) {
-    sections.push({
-      index: sections.length + 1,
-      start,
-      end: Math.min(start + sectionLengthSeconds, durationSeconds),
-    });
+  const count = Math.ceil(durationSeconds / sectionLengthSeconds);
+  const equalLength = durationSeconds / count;
+  return Array.from({ length: count }, (_, index) => ({
+    index: index + 1,
+    start: index * equalLength,
+    end: (index + 1) * equalLength,
+  }));
+}
+
+/** Dynamic target lengths offered in the UI, in seconds. */
+export const CLIP_LENGTH_OPTIONS = [240, 270, 300];
+
+const CLIP_LENGTH_MAX = CLIP_LENGTH_OPTIONS[CLIP_LENGTH_OPTIONS.length - 1];
+
+/**
+ * Chooses the target that produces equal parts closest to the five-minute default.
+ *
+ * A video no longer than one clip becomes a single clip of its own length.
+ */
+export function suggestClipLength(durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return CLIP_LENGTH_MAX;
   }
-  return sections;
+  if (durationSeconds <= CLIP_LENGTH_MAX) {
+    return CLIP_LENGTH_MAX;
+  }
+
+  let best = CLIP_LENGTH_MAX;
+  let bestTail = -1;
+  for (const option of [...CLIP_LENGTH_OPTIONS].reverse()) {
+    const parts = Math.ceil(durationSeconds / option);
+    const equalPart = durationSeconds / parts;
+    const score = Math.abs(equalPart - 285);
+    if (bestTail < 0 || score < bestTail) {
+      best = option;
+      bestTail = score;
+    }
+  }
+  return best;
 }
 
 export function formatTimestamp(seconds: number): string {

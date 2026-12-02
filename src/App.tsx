@@ -1,336 +1,169 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import {
-  createVideoSections,
-  formatTimestamp,
-  getYouTubeVideoId,
-} from "./youtube";
+import { useEffect, useState } from "react";
+import BufferReelCreator, { type ProjectSource } from "./BufferReelCreator";
 
-function ArrowIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
-      <path d="M4.25 10h11.5m-5-5 5 5-5 5" />
-    </svg>
-  );
+interface ProjectRecord {
+  id: string;
+  name: string;
+  status: "in_progress" | "done";
+  updatedAt: number;
+}
+
+const PROJECTS_KEY = "still.video-projects.v1";
+
+function readProjects(): ProjectRecord[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "[]");
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is ProjectRecord =>
+      typeof item === "object" && item !== null && typeof item.id === "string" &&
+      typeof item.name === "string" && (item.status === "in_progress" || item.status === "done") &&
+      typeof item.updatedAt === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeProjects(projects: ProjectRecord[]) {
+  localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
+}
+
+function getLocation() {
+  const url = new URL(window.location.href);
+  return { id: url.searchParams.get("project"), fresh: url.searchParams.get("new") === "1" };
 }
 
 function PlayIcon() {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
-      <path d="m9 6.75 9 5.25-9 5.25V6.75Z" />
-    </svg>
-  );
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="m9 6.75 9 5.25-9 5.25V6.75Z" /></svg>;
 }
 
 export default function App() {
-  const [url, setUrl] = useState("");
-  const [videoId, setVideoId] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [playerError, setPlayerError] = useState("");
-  const [duration, setDuration] = useState(0);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [sectionLengthSeconds, setSectionLengthSeconds] = useState(45);
-  const playerContainerRef = useRef<HTMLDivElement>(null);
-  const playerRef = useRef<YouTubePlayer | null>(null);
+  const [projects, setProjects] = useState<ProjectRecord[]>(readProjects);
+  const [location, setLocation] = useState(getLocation);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [initialProjectSource, setInitialProjectSource] = useState<(ProjectSource & { projectId: string }) | null>(null);
 
   useEffect(() => {
-    if (!videoId || !playerContainerRef.current) return;
-
-    let disposed = false;
-    let timer: number | undefined;
-    let player: YouTubePlayer | null = null;
-    let hasDuration = false;
-
-    const updateTime = (activePlayer: YouTubePlayer) => {
-      const nextDuration = activePlayer.getDuration();
-      const nextTime = activePlayer.getCurrentTime();
-      if (!hasDuration && Number.isFinite(nextDuration) && nextDuration > 0) {
-        hasDuration = true;
-        setDuration(nextDuration);
-      }
-      if (Number.isFinite(nextTime) && nextTime >= 0) {
-        setCurrentTime(nextTime);
-      }
-    };
-
-    const createPlayer = (api: YouTubeIframeApi) => {
-      if (disposed || !playerContainerRef.current) return;
-
-      player = new api.Player(playerContainerRef.current, {
-        host: "https://www.youtube-nocookie.com",
-        videoId,
-        playerVars: {
-          origin: window.location.origin,
-          playsinline: 1,
-          rel: 0,
-        },
-        events: {
-          onReady: (event) => {
-            if (disposed) return;
-            playerRef.current = event.target;
-            updateTime(event.target);
-            timer = window.setInterval(() => updateTime(event.target), 500);
-          },
-          onStateChange: (event) => updateTime(event.target),
-          onError: () => {
-            setPlayerError("YouTube couldn’t load this video or its duration.");
-          },
-        },
-      });
-    };
-
-    const loadPlayer = () => {
-      if (window.YT?.Player) {
-        createPlayer(window.YT);
-        return;
-      }
-
-      const previousCallback = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => {
-        previousCallback?.();
-        if (window.YT?.Player) createPlayer(window.YT);
-      };
-
-      if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
-        const script = document.createElement("script");
-        script.src = "https://www.youtube.com/iframe_api";
-        script.async = true;
-        script.onerror = () => {
-          if (!disposed) setPlayerError("Couldn’t load YouTube’s player API.");
-        };
-        document.head.appendChild(script);
-      }
-    };
-
-    loadPlayer();
-
+    const update = () => { setLocation(getLocation()); setProjects(readProjects()); };
+    window.addEventListener("popstate", update);
+    window.addEventListener("still-projects-updated", update);
     return () => {
-      disposed = true;
-      if (timer !== undefined) window.clearInterval(timer);
-      playerRef.current = null;
-      player?.destroy();
+      window.removeEventListener("popstate", update);
+      window.removeEventListener("still-projects-updated", update);
     };
-  }, [videoId]);
+  }, []);
 
-  const sections = createVideoSections(duration, sectionLengthSeconds);
-  const activeSection =
-    sections.find(
-      (section) => currentTime >= section.start && currentTime < section.end,
-    ) ?? sections.at(-1);
+  function openProject(project: ProjectRecord, source?: ProjectSource) {
+    const next = new URL(window.location.href);
+    next.searchParams.set("project", project.id);
+    next.searchParams.delete("new");
+    window.history.pushState({}, "", next);
+    setInitialProjectSource(source ? { ...source, projectId: project.id } : null);
+    setLocation({ id: project.id, fresh: false });
+  }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const nextVideoId = getYouTubeVideoId(url);
+  function startNewProject() {
+    const next = new URL(window.location.href);
+    next.searchParams.delete("project");
+    next.searchParams.set("new", "1");
+    window.history.pushState({}, "", next);
+    setInitialProjectSource(null);
+    setLocation({ id: null, fresh: true });
+  }
 
-    if (!nextVideoId) {
-      setVideoId(null);
-      setError("That link doesn’t look right. Try a YouTube video URL.");
+  function createProject(name: string, fingerprint: string, source: ProjectSource) {
+    const existing = projects.find((project) => project.id === fingerprint);
+    if (existing) {
+      if (existing.status === "done") return { duplicate: true as const, project: existing };
+      openProject(existing, source);
+      return { duplicate: false as const, project: existing };
+    }
+    const project = { id: fingerprint, name, status: "in_progress" as const, updatedAt: Date.now() };
+    const updated = [project, ...projects];
+    writeProjects(updated);
+    setProjects(updated);
+    openProject(project, source);
+    return { duplicate: false as const, project };
+  }
+
+  function markDone(id: string) {
+    const updated = projects.map((project) => project.id === id ? { ...project, status: "done" as const, updatedAt: Date.now() } : project);
+    writeProjects(updated);
+    setProjects(updated);
+  }
+
+  function deleteProject(project: ProjectRecord) {
+    if (confirmDeleteId !== project.id) {
+      setConfirmDeleteId(project.id);
       return;
     }
-
-    setVideoId(nextVideoId);
-    setError("");
-    setPlayerError("");
-    setDuration(0);
-    setCurrentTime(0);
+    const updated = projects.filter((item) => item.id !== project.id);
+    writeProjects(updated);
+    setProjects(updated);
+    setConfirmDeleteId(null);
   }
 
-  function handleClear() {
-    setUrl("");
-    setVideoId(null);
-    setError("");
-    setPlayerError("");
-    setDuration(0);
-    setCurrentTime(0);
-  }
-
-  function seekToSection(start: number) {
-    playerRef.current?.seekTo(start, true);
-    setCurrentTime(start);
-  }
+  const activeProject = projects.find((project) => project.id === location.id);
+  const projectCount = projects.length;
 
   return (
     <main className="page-shell">
       <header className="topbar">
-        <a className="wordmark" href="/" aria-label="Still home">
-          <span className="wordmark-icon">
-            <PlayIcon />
-          </span>
+        <a className="wordmark" href="/" aria-label="Still home" onClick={(event) => { event.preventDefault(); window.history.pushState({}, "", "/"); setLocation({ id: null, fresh: false }); }}>
+          <span className="wordmark-icon"><PlayIcon /></span>
           still<span className="wordmark-period">.</span>
         </a>
-        <div className="topbar-note">
-          <span className="status-dot" />
-          Just the video. Nothing saved.
-        </div>
+        <span className="topbar-note">VIDEO STUDIO</span>
       </header>
 
-      <section className="hero" aria-labelledby="page-title">
-        <div className="eyebrow">
-          <span className="eyebrow-line" />
-          A quieter way to watch
-        </div>
-        <h1 id="page-title">
-          Bring the video.
-          <br />
-          <span>Leave nothing behind.</span>
-        </h1>
-        <p className="intro">
-          Paste a YouTube link and watch it right here. No downloads, no
-          watchlist, no saved history.
-        </p>
-
-        <form className="link-form" onSubmit={handleSubmit} noValidate>
-          <label className="sr-only" htmlFor="youtube-url">
-            YouTube video link
-          </label>
-          <div className={`input-wrap${error ? " input-wrap-error" : ""}`}>
-            <span className="link-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none">
-                <path d="M10 13.5a4 4 0 0 0 5.66 0l3-3A4 4 0 0 0 13 4.84l-1.72 1.71" />
-                <path d="M14 10.5a4 4 0 0 0-5.66 0l-3 3A4 4 0 0 0 11 19.16l1.72-1.71" />
-              </svg>
-            </span>
-            <input
-              id="youtube-url"
-              type="text"
-              inputMode="url"
-              autoComplete="url"
-              placeholder="Paste a YouTube link"
-              value={url}
-              onChange={(event) => {
-                setUrl(event.target.value);
-                if (error) setError("");
-              }}
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? "url-error" : "url-hint"}
-            />
-            <button type="submit" className="watch-button">
-              <span>Watch here</span>
-              <ArrowIcon />
+      {activeProject && location.id ? (
+        <section className="project-detail">
+          <div className="project-toolbar">
+            <button className="project-back" onClick={() => { window.history.pushState({}, "", "/"); setLocation({ id: null, fresh: false }); setInitialProjectSource(null); }}>← Projects</button>
+            <button className="project-new-button" onClick={startNewProject}>＋ New project</button>
+          </div>
+          <div className="project-titlebar">
+            <div><p className="eyebrow">VIDEO PROJECT</p><h1>{activeProject.name}</h1></div>
+            <span className={`project-status-pill${activeProject.status === "done" ? " is-done" : ""}`}><i />{activeProject.status === "done" ? "Complete" : "In progress"}</span>
+          </div>
+          <BufferReelCreator
+            key={location.id}
+            projectId={location.id}
+            projectDone={activeProject.status === "done"}
+            initialSource={initialProjectSource?.projectId === location.id ? initialProjectSource : null}
+            onCreateProject={createProject}
+            onMarkDone={() => markDone(activeProject.id)}
+          />
+        </section>
+      ) : (
+        <section className="project-home">
+          <div className="project-home-heading">
+            <div><p className="eyebrow">STILL VIDEO STUDIO</p><h1>Projects</h1></div>
+            <span className="project-count">{projectCount} {projectCount === 1 ? "project" : "projects"}</span>
+          </div>
+          <BufferReelCreator
+            key={location.fresh ? "new-project" : "project-home"}
+            projectId={null}
+            projectDone={false}
+            onCreateProject={createProject}
+            onMarkDone={() => {}}
+          />
+          {projects.length > 0 && <section className="project-list" aria-label="Video projects"><div className="project-list-heading"><h2>Recent</h2><span>{projects.length}</span></div><div className="project-list-grid">{projects.map((project) => <article className="project-row" key={project.id}>
+            <button className="project-open" onClick={() => openProject(project)}>
+              <span className="project-card-icon"><PlayIcon /></span>
+              <span className="project-card-copy"><strong>{project.name}</strong><small>{new Date(project.updatedAt).toLocaleDateString()}</small></span>
+              <span className={`project-status-pill${project.status === "done" ? " is-done" : ""}`}><i />{project.status === "done" ? "Done" : "In progress"}</span>
             </button>
-          </div>
-          <div className="form-meta">
-            {error ? (
-              <span id="url-error" className="error-message" role="alert">
-                {error}
-              </span>
-            ) : (
-              <span id="url-hint">Works with youtube.com and youtu.be links</span>
-            )}
-            {videoId && (
-              <button type="button" className="clear-button" onClick={handleClear}>
-                Clear video
+            <div className="project-row-actions">
+              <button className={`project-delete${confirmDeleteId === project.id ? " is-confirming" : ""}`} onClick={() => deleteProject(project)}>
+                {confirmDeleteId === project.id ? "Confirm" : "Delete"}
               </button>
-            )}
-          </div>
-        </form>
+              {confirmDeleteId === project.id && <button className="project-cancel-delete" onClick={() => setConfirmDeleteId(null)}>Cancel</button>}
+            </div>
+          </article>)}</div></section>}
+        </section>
+      )}
 
-        {videoId ? (
-          <section className="player-section" aria-label="YouTube video player">
-            <div className="player-frame">
-              <div ref={playerContainerRef} className="youtube-player" />
-            </div>
-            <p className="player-caption">
-              Playing through YouTube’s official player
-            </p>
-            <div className="sections-header">
-              <div>
-                <h2>
-                  Sections
-                  {sections.length > 0 && (
-                    <span className="section-count">{sections.length}</span>
-                  )}
-                </h2>
-                <p>
-                  {activeSection
-                    ? `Section ${activeSection.index} of ${sections.length} · ${formatTimestamp(activeSection.start)}–${formatTimestamp(activeSection.end)}`
-                    : playerError || "Finding video length…"}
-                </p>
-              </div>
-              <label className="section-length">
-                Every
-                <select
-                  value={sectionLengthSeconds}
-                  onChange={(event) =>
-                    setSectionLengthSeconds(Number(event.target.value))
-                  }
-                  aria-label="Section length"
-                >
-                  <option value={15}>15 sec</option>
-                  <option value={30}>30 sec</option>
-                  <option value={45}>45 sec</option>
-                  <option value={60}>60 sec</option>
-                </select>
-              </label>
-            </div>
-            {sections.length > 0 && (
-              <div className="section-list" aria-label="Video sections">
-                {sections.map((section) => (
-                  <button
-                    key={section.index}
-                    type="button"
-                    className={`section-button${activeSection?.index === section.index ? " section-button-active" : ""}`}
-                    onClick={() => seekToSection(section.start)}
-                    aria-current={
-                      activeSection?.index === section.index ? "time" : undefined
-                    }
-                    aria-label={`Jump to section ${section.index}, starting at ${formatTimestamp(section.start)}`}
-                  >
-                    <span className="section-card-heading">
-                      <span className="section-number">
-                        {String(section.index).padStart(2, "0")}
-                      </span>
-                      {activeSection?.index === section.index && (
-                        <span className="section-now">Now playing</span>
-                      )}
-                    </span>
-                    <span className="section-time-range">
-                      <time>{formatTimestamp(section.start)}</time>
-                      <span aria-hidden="true">–</span>
-                      <time>{formatTimestamp(section.end)}</time>
-                    </span>
-                    <span className="section-progress" aria-hidden="true">
-                      <span
-                        style={{
-                          width:
-                            activeSection?.index === section.index
-                              ? `${Math.min(
-                                  100,
-                                  Math.max(
-                                    0,
-                                    ((currentTime - section.start) /
-                                      (section.end - section.start)) *
-                                      100,
-                                  ),
-                                )}%`
-                              : "0%",
-                        }}
-                      />
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        ) : (
-          <div className="empty-player" aria-hidden="true">
-            <div className="empty-orbit orbit-outer" />
-            <div className="empty-orbit orbit-inner" />
-            <div className="empty-play">
-              <PlayIcon />
-            </div>
-            <span className="empty-label">Your video will appear here</span>
-            <span className="empty-spark spark-one" />
-            <span className="empty-spark spark-two" />
-            <span className="empty-spark spark-three" />
-          </div>
-        )}
-      </section>
-
-      <footer className="footer">
-        <span>Nothing is stored by this page.</span>
-        <span className="footer-divider" />
-        <span>Playback is provided by YouTube.</span>
-      </footer>
     </main>
   );
 }

@@ -1,0 +1,693 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { drawTitlePreview, ReelClipProcessor } from "./clipProcessor";
+import {
+  CLIP_LENGTH_OPTIONS,
+  createVideoSections,
+  formatTimestamp,
+  suggestClipLength,
+} from "./youtube";
+import type { VideoSection } from "./youtube";
+
+/* ─── Types ─── */
+
+interface BufferChannel {
+  id: string;
+  name: string;
+  displayName: string;
+  service: string;
+}
+
+interface BufferStatus {
+  connected: boolean;
+  channels: BufferChannel[];
+  mediaConfigured: boolean;
+  error?: string;
+}
+
+interface BusyState {
+  index: number;
+  label: string;
+  progress: number;
+}
+
+interface SendState {
+  position: number;
+  total: number;
+}
+
+interface ProjectOutcome {
+  duplicate: boolean;
+  project: { id: string; name: string; status: "in_progress" | "done"; updatedAt: number };
+}
+
+export interface ProjectSource {
+  file: File;
+  duration: number;
+}
+
+interface BufferReelCreatorProps {
+  projectId: string | null;
+  projectDone: boolean;
+  initialSource?: ProjectSource | null;
+  onCreateProject: (name: string, fingerprint: string, source: ProjectSource) => ProjectOutcome;
+  onMarkDone: () => void;
+}
+
+/* ─── Helpers ─── */
+
+const MAX_SOURCE_BYTES = 500 * 1024 * 1024;
+
+async function readJson<T>(response: Response): Promise<T> {
+  const body: unknown = await response.json().catch(() => null);
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new Error("The app server returned an invalid response.");
+  }
+  if (!response.ok) {
+    const message = (body as { error?: string }).error;
+    throw new Error(message ?? "The request failed.");
+  }
+  return body as T;
+}
+
+interface VideoMetadata {
+  duration: number;
+  width: number;
+  height: number;
+}
+
+function readVideoMetadata(file: File): Promise<VideoMetadata> {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.preload = "metadata";
+
+  return new Promise<VideoMetadata>((resolve, reject) => {
+    video.onloadedmetadata = () => {
+      const duration = Number.isFinite(video.duration) ? video.duration : 0;
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      URL.revokeObjectURL(url);
+      if (duration > 0 && width > 0 && height > 0) {
+        resolve({ duration, width, height });
+      } else {
+        reject(new Error("Incomplete video metadata"));
+      }
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("No duration"));
+    };
+    video.src = url;
+  });
+}
+
+function titleFromFile(name: string): string {
+  const title = name
+    .replace(/\.[a-z0-9]{1,8}$/i, "")
+    .replace(/[._-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  return title ? title[0].toUpperCase() + title.slice(1) : "";
+}
+
+async function fingerprintVideo(file: File): Promise<string> {
+  const cryptoApi = globalThis.crypto;
+  if (!cryptoApi?.subtle) throw new Error("This browser can't identify duplicate videos securely.");
+  const chunkSize = 4 * 1024 * 1024;
+  const first = await file.slice(0, Math.min(chunkSize, file.size)).arrayBuffer();
+  const last = file.size > chunkSize ? await file.slice(Math.max(chunkSize, file.size - chunkSize)).arrayBuffer() : new ArrayBuffer(0);
+  const name = new TextEncoder().encode(`${file.size}:`);
+  const data = new Uint8Array(name.byteLength + first.byteLength + last.byteLength);
+  data.set(name);
+  data.set(new Uint8Array(first), name.byteLength);
+  data.set(new Uint8Array(last), name.byteLength + first.byteLength);
+  const hash = await cryptoApi.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function minuteLabel(seconds: number): string {
+  const minutes = Math.round((seconds / 60) * 10) / 10;
+  return `${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)} min`;
+}
+
+/* ─── Component ─── */
+
+export default function BufferReelCreator({ projectId, projectDone, initialSource, onCreateProject, onMarkDone }: BufferReelCreatorProps) {
+  const [file, setFile] = useState<File | null>(() => initialSource?.file ?? null);
+  const [duration, setDuration] = useState(() => initialSource?.duration ?? 0);
+  const [sourceDimensions, setSourceDimensions] = useState<{ width: number; height: number } | null>(null);
+  const [clips, setClips] = useState<Record<number, Blob>>({});
+  const [clipUrls, setClipUrls] = useState<Record<number, string>>({});
+  const [busy, setBusy] = useState<BusyState | null>(null);
+  const [cuttingAll, setCuttingAll] = useState(false);
+  const [sent, setSent] = useState<number[]>([]);
+  const [sending, setSending] = useState<SendState | null>(null);
+
+  const [caption, setCaption] = useState("");
+  const [captionTouched, setCaptionTouched] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState("");
+
+  const [buffer, setBuffer] = useState<BufferStatus | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [projectError, setProjectError] = useState("");
+
+  const processorRef = useRef<ReelClipProcessor | null>(null);
+  const titlePreviewRef = useRef<HTMLCanvasElement | null>(null);
+  const fastCutSourceRef = useRef<{ file: File; sourceId: string } | null>(null);
+  const videoMetadataRef = useRef<{ file: File; width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    const processor = new ReelClipProcessor();
+    processorRef.current = processor;
+    return () => {
+      processor.terminate();
+      processorRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!file || videoMetadataRef.current?.file === file) return;
+    let active = true;
+    void readVideoMetadata(file)
+      .then((metadata) => {
+        if (!active) return;
+        videoMetadataRef.current = { file, width: metadata.width, height: metadata.height };
+        setSourceDimensions({ width: metadata.width, height: metadata.height });
+      })
+      .catch((caught: unknown) => {
+        if (active) setError(caught instanceof Error ? caught.message : "Could not read video metadata.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [file]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/status")
+      .then((response) => response.json())
+      .then((result: unknown) => {
+        if (!active || typeof result !== "object" || result === null) return;
+        setBuffer(result as BufferStatus);
+      })
+      .catch(() => {
+        if (active) setError("Could not reach the app server.");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // One object URL per finished clip.
+  useEffect(() => {
+    const urls: Record<number, string> = {};
+    for (const [index, blob] of Object.entries(clips)) {
+      urls[Number(index)] = URL.createObjectURL(blob);
+    }
+    setClipUrls(urls);
+    return () => {
+      for (const url of Object.values(urls)) URL.revokeObjectURL(url);
+    };
+  }, [clips]);
+
+  const suggestedCaption = file ? titleFromFile(file.name) : "";
+
+  // Until the caption is edited, keep it in step with the file name.
+  useEffect(() => {
+    if (captionTouched || !suggestedCaption) return;
+    setCaption(suggestedCaption);
+  }, [captionTouched, suggestedCaption]);
+
+  const [sectionLength, setSectionLength] = useState(90);
+  const sectionList = createVideoSections(duration, sectionLength);
+
+  useEffect(() => {
+    const canvas = titlePreviewRef.current;
+    if (!canvas) return;
+    drawTitlePreview(
+      canvas,
+      caption.trim(),
+      `PART 1/${Math.max(sectionList.length, 1)}`,
+      sourceDimensions ?? { width: 16, height: 9 },
+    );
+  }, [caption, sectionList.length, sourceDimensions]);
+
+  // A new video picks a target that creates equal parts near five minutes.
+  useEffect(() => {
+    if (duration > 0) setSectionLength(suggestClipLength(duration));
+  }, [duration]);
+
+  const lengthOptions = CLIP_LENGTH_OPTIONS.includes(sectionLength)
+    ? CLIP_LENGTH_OPTIONS
+    : [sectionLength, ...CLIP_LENGTH_OPTIONS].sort((a, b) => a - b);
+  const readySections = sectionList.filter((section) => clips[section.index]);
+  const allCut = sectionList.length > 0 && readySections.length === sectionList.length;
+  const activeClipProgress = busy?.progress ?? -1;
+  const cutProgress = sectionList.length > 0
+    ? Math.round(((readySections.length + (cuttingAll && activeClipProgress >= 0 ? activeClipProgress / 100 : 0)) / sectionList.length) * 100)
+    : 0;
+  const channels = buffer?.channels.filter((item) => ["facebook", "tiktok"].includes(item.service)) ?? [];
+  const platformGroups = ["facebook", "tiktok"].map((service) => ({
+    service,
+    channels: channels.filter((item) => item.service === service),
+  })).filter((group) => group.channels.length > 0);
+  const serviceLabel = (service: string) => ({ facebook: "Facebook Reels portrait", tiktok: "TikTok portrait" }[service] ?? service);
+  const clipSeconds = sectionList[0] ? sectionList[0].end - sectionList[0].start : 0;
+  const platformEligible = (service: string) => service === "tiktok" ? clipSeconds <= 600 : service === "facebook" ? clipSeconds <= 14400 : false;
+  const locked = Boolean(busy) || cuttingAll || Boolean(sending);
+
+  function resetAll() {
+    setClips({});
+    setSent([]);
+    setCaptionTouched(false);
+    setError("");
+    setNotice("");
+  }
+
+  function clipText(index: number): string {
+    const base = caption.trim();
+    return base ? `${base} — Part ${index}` : `Part ${index}`;
+  }
+
+  async function handleFile(next: File | undefined) {
+    resetAll();
+    setProjectError("");
+    setFile(null);
+    setDuration(0);
+    setSourceDimensions(null);
+    videoMetadataRef.current = null;
+
+    if (!next) return;
+    if (!next.type.startsWith("video/")) {
+      setError("Choose a video file.");
+      return;
+    }
+    if (next.size > MAX_SOURCE_BYTES) {
+      setError("Keep the source video under 500 MB.");
+      return;
+    }
+
+    try {
+      const metadata = await readVideoMetadata(next);
+      const identity = await fingerprintVideo(next);
+      if (!projectId) {
+        const result = onCreateProject(titleFromFile(next.name), identity, { file: next, duration: metadata.duration });
+        if (result.duplicate) {
+          setProjectError(`This video is already done: “${result.project.name}”. Choose a different video to start another project.`);
+          return;
+        }
+        setFile(next);
+        setDuration(metadata.duration);
+        setSourceDimensions({ width: metadata.width, height: metadata.height });
+        videoMetadataRef.current = { file: next, width: metadata.width, height: metadata.height };
+        return;
+      }
+      if (identity !== projectId) {
+        setProjectError("This video doesn't match the open project. Open a new project for this video.");
+        return;
+      }
+      setFile(next);
+      setDuration(metadata.duration);
+      setSourceDimensions({ width: metadata.width, height: metadata.height });
+      videoMetadataRef.current = { file: next, width: metadata.width, height: metadata.height };
+    } catch {
+      setError("That file couldn't be read as a video.");
+    }
+  }
+
+  async function cutClip(section: VideoSection): Promise<void> {
+    const processor = processorRef.current;
+    if (!processor || !file) throw new Error("Choose a video first.");
+
+    let videoMetadata = videoMetadataRef.current;
+    if (videoMetadata?.file !== file) {
+      const metadata = await readVideoMetadata(file);
+      videoMetadata = { file, width: metadata.width, height: metadata.height };
+      videoMetadataRef.current = videoMetadata;
+      setSourceDimensions({ width: metadata.width, height: metadata.height });
+    }
+
+    const localFastCut = window.location.hostname === "localhost"
+      || window.location.hostname === "127.0.0.1";
+    if (localFastCut) {
+      try {
+        let cachedSource = fastCutSourceRef.current;
+        if (!cachedSource || cachedSource.file !== file) {
+          setBusy({ index: section.index, label: "Loading local source", progress: -1 });
+          const upload = await fetch("/api/fast-cut/source", {
+            method: "POST",
+            headers: { "Content-Type": file.type || "application/octet-stream" },
+            body: file,
+          });
+          if (!upload.ok) throw new Error("Local FFmpeg is unavailable.");
+          const uploaded = await upload.json() as { sourceId?: string };
+          if (!uploaded.sourceId) throw new Error("The local encoder didn't keep the source video.");
+          cachedSource = { file, sourceId: uploaded.sourceId };
+          fastCutSourceRef.current = cachedSource;
+        }
+
+        setBusy({ index: section.index, label: "Fast local portrait cut", progress: -1 });
+        const response = await fetch("/api/fast-cut", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sourceId: cachedSource.sourceId,
+            start: section.start,
+            end: section.end,
+            title: caption.trim(),
+            sourceWidth: videoMetadata.width,
+            sourceHeight: videoMetadata.height,
+            partIndex: section.index,
+            partCount: sectionList.length,
+          }),
+        });
+        if (!response.ok) throw new Error("Local FFmpeg couldn't create the clip.");
+        const localClip = await response.blob();
+        if (localClip.size === 0) throw new Error("The local encoder returned an empty clip.");
+        setClips((current) => ({ ...current, [section.index]: localClip }));
+        return;
+      } catch {
+        // Keep the browser path as a fallback if local FFmpeg isn't available.
+        fastCutSourceRef.current = null;
+      }
+    }
+
+    setBusy({ index: section.index, label: "Preparing vertical clip", progress: 0 });
+    const vertical = await processor.createClip(file, null, section, (progress) => {
+      setBusy({ index: section.index, label: "Vertical export", progress });
+    }, "vertical", caption.trim(), `PART ${section.index}/${sectionList.length}`, {
+      width: videoMetadata.width,
+      height: videoMetadata.height,
+    });
+    setClips((current) => ({ ...current, [section.index]: vertical }));
+  }
+
+  async function handleCutAll() {
+    if (cuttingAll || locked || sectionList.length === 0) return;
+
+    const pending = sectionList.filter((section) => !clips[section.index]);
+    if (pending.length === 0) return;
+
+    setError("");
+    setNotice("");
+    setCuttingAll(true);
+
+    try {
+      for (const section of pending) {
+        await cutClip(section);
+      }
+      setNotice("All clips ready.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not cut the clips.");
+    } finally {
+      setBusy(null);
+      setCuttingAll(false);
+    }
+  }
+
+  async function handleCutOne(section: VideoSection, recut = false) {
+    if (locked) return;
+
+    if (clips[section.index] && !recut) {
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    try {
+      await cutClip(section);
+      setNotice(`Clip ${section.index} is ready.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not cut that clip.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSendAll(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+    const saveToDraft = submitter?.value === "draft";
+    if (channels.length === 0) {
+      setError("Connect a Facebook or TikTok channel in Buffer first.");
+      return;
+    }
+
+    const pending = readySections.filter((section) => !sent.includes(section.index));
+    if (pending.length === 0) {
+      setNotice("Those clips have already been sent to Buffer.");
+      return;
+    }
+
+    let firstAt: Date | null = null;
+    if (scheduleAt) {
+      const parsed = new Date(scheduleAt);
+      if (Number.isNaN(parsed.getTime())) {
+        setError("That schedule time isn't valid.");
+        return;
+      }
+      firstAt = parsed;
+    }
+
+    setError("");
+    setNotice("");
+    setSending({ position: 0, total: pending.length * channels.length });
+
+    try {
+      let position = 0;
+      for (const section of pending) {
+        const presign = await readJson<{ key: string; uploadUrl: string }>(
+          await fetch("/api/presign", { method: "POST" }),
+        );
+        let upload: Response;
+        try {
+          upload = await fetch(presign.uploadUrl, {
+            method: "PUT",
+            headers: { "Content-Type": "video/mp4" },
+            body: clips[section.index],
+          });
+        } catch {
+          throw new Error("The browser couldn't upload the clip. Check the R2 bucket's CORS settings.");
+        }
+        if (!upload.ok) throw new Error(`The clip upload was refused (${upload.status}).`);
+
+        for (const channel of channels) {
+          position += 1;
+          setSending({ position, total: pending.length * channels.length });
+          const body: Record<string, string> = {
+            key: presign.key,
+            channelId: channel.id,
+            service: channel.service,
+            text: clipText(section.index),
+            durationSeconds: String(section.end - section.start),
+          };
+          if (saveToDraft) body.saveToDraft = "true";
+          if (firstAt) {
+            const when = new Date(firstAt.getTime() + (section.index - 1) * (section.end - section.start) * 1000);
+            body.scheduleAt = when.toISOString();
+          }
+          await readJson<{ success?: boolean }>(
+            await fetch("/api/publish", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            }),
+          );
+        }
+
+        setSent((current) => [...current, section.index]);
+      }
+
+      setNotice(
+        saveToDraft
+          ? `${pending.length} clips saved as drafts across ${channels.length} Buffer channels.`
+          : firstAt
+            ? `${pending.length} clips scheduled across ${channels.length} Buffer channels, starting ${firstAt.toLocaleString()}.`
+            : `${pending.length} clips added to ${channels.length} Buffer channel queues.`,
+      );
+      if (saveToDraft) onMarkDone();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not send the clips to Buffer.");
+    } finally {
+      setSending(null);
+    }
+  }
+
+  return (
+    <div className="reel-creator">
+      {projectError && <div className="creator-message creator-message-error" role="alert">{projectError}</div>}
+      {!projectDone && <label className="file-picker reel-form" style={projectId && file ? { display: "none" } : undefined}>
+        <span className="file-picker-icon" aria-hidden="true">＋</span>
+        <span><strong>{file ? file.name : "Choose a video"}</strong><small>{file ? `${formatTimestamp(duration)} · ${(file.size / 1048576).toFixed(1)} MB` : "MP4, MOV or WebM · up to 500 MB"}</small></span>
+        <input type="file" accept="video/*" onChange={(event) => void handleFile(event.target.files?.[0])} />
+      </label>}
+
+      {!projectDone && sectionList.length > 0 && (
+        <section className="reel-source" aria-label="Clips">
+                <div className="reel-source-head">
+              <div><h2>Clips <span className="reel-ready-count">{readySections.length}/{sectionList.length} ready</span></h2><p>{formatTimestamp(duration)} · {(file!.size / 1048576).toFixed(1)} MB · portrait, full frame with black bars</p></div>
+            <div className="reel-source-actions">
+              <label className="section-length" title="Set the length of each clip">
+                <select
+                  value={sectionLength}
+                  onChange={(event) => setSectionLength(Number(event.target.value))}
+                  aria-label="Clip duration"
+                  disabled={locked}
+                >
+                  {lengthOptions.map((option) => (
+                    <option key={option} value={option}>
+                      {minuteLabel(option)} target
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div className="reel-caption-layout">
+            <div className="reel-caption-field">
+              <label htmlFor="reel-caption">Caption for all clips</label>
+              <input
+                id="reel-caption"
+                type="text"
+                placeholder="Add a caption"
+                maxLength={200}
+                value={caption}
+                aria-describedby="reel-caption-help"
+                onChange={(event) => {
+                  setCaption(event.target.value);
+                  setCaptionTouched(true);
+                }}
+              />
+              <small id="reel-caption-help">Preview updates as you type. The caption is burned into the video, and the part number appears below it. Re-cut ready clips after changing the caption.</small>
+            </div>
+            <aside className="reel-title-preview">
+              <strong>Live preview · clip 1</strong>
+              <canvas
+                ref={titlePreviewRef}
+                width={540}
+                height={960}
+                role="img"
+                aria-label={`Preview of the clip title: ${caption.trim() || "no title"}; part 1 of ${sectionList.length}`}
+              />
+              <small>9:16 layout · sample video frame</small>
+            </aside>
+          </div>
+
+          <div className="reel-cut-actions">
+            <button
+              type="button"
+              className="reel-button-ghost"
+              onClick={() => void handleCutAll()}
+              disabled={locked || allCut}
+            >
+              {cuttingAll ? `Cutting ${readySections.length + 1}/${sectionList.length}` : allCut ? "All cut" : "Cut all"}
+            </button>
+          </div>
+
+          {busy && (
+            <div className="reel-progress reel-cut-progress" role="status" aria-live="polite">
+              <div className="reel-progress-head">
+                <span>{cuttingAll ? `Cutting all clips · Clip ${readySections.length + 1} of ${sectionList.length}` : `Cutting clip ${busy.index} of ${sectionList.length}`}</span>
+                <span>{activeClipProgress >= 0 ? `${cuttingAll ? cutProgress : activeClipProgress}%` : "Working"}</span>
+              </div>
+              <div
+                className={`reel-progress-bar${activeClipProgress < 0 ? " is-indeterminate" : ""}`}
+                role="progressbar"
+                aria-label={cuttingAll ? "Cut all progress" : `Clip ${busy.index} progress`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={activeClipProgress >= 0 ? (cuttingAll ? cutProgress : activeClipProgress) : undefined}
+                aria-valuetext={activeClipProgress < 0 ? `${busy.label}. ${readySections.length} of ${sectionList.length} clips ready.` : undefined}
+              >
+                <span style={activeClipProgress >= 0 ? { width: `${cuttingAll ? cutProgress : activeClipProgress}%` } : undefined} />
+              </div>
+              <p className="reel-progress-detail">{busy.label}{activeClipProgress >= 0 ? ` · ${activeClipProgress}% for this clip` : ""}</p>
+            </div>
+          )}
+
+          <div className="reel-clips">
+            {sectionList.map((section) => {
+              const ready = Boolean(clips[section.index]);
+              const working = busy?.index === section.index;
+              const done = sent.includes(section.index);
+
+              return (
+                <div
+                  key={section.index}
+                  className={`reel-clip${ready ? " reel-clip-ready" : ""}${done ? " reel-clip-sent" : ""}`}
+                >
+                  <div className="reel-clip-top">
+                    <span className="reel-clip-index">CLIP {String(section.index).padStart(2, "0")}</span>
+                    <span className={`reel-clip-state${done ? " is-sent" : ready ? " is-ready" : ""}`}>{done ? "In Buffer" : ready ? "Ready" : "Not cut"}</span>
+                  </div>
+                  {ready ? (
+                    <div className="reel-clip-wrapper">
+                      <video className="reel-clip-preview" src={clipUrls[section.index]} controls playsInline preload="metadata" aria-label={`Vertical preview for clip ${section.index}`} />
+                    </div>
+                  ) : (
+                    <div className="reel-clip-placeholder" aria-hidden="true"><span><svg viewBox="0 0 24 24"><path d="m9 6.75 9 5.25-9 5.25V6.75Z" /></svg></span></div>
+                  )}
+                  <div className="reel-clip-bottom">
+                    <span>{formatTimestamp(section.start)}–{formatTimestamp(section.end)} · {minuteLabel(section.end - section.start)}</span>
+                    <button
+                      type="button"
+                      className="reel-clip-action"
+                      onClick={() => void handleCutOne(section, ready)}
+                      disabled={done || locked}
+                    >
+                      {working
+                        ? `${busy.label}${busy.progress >= 0 ? ` ${busy.progress}%` : ""}`
+                        : done ? "In Buffer" : ready ? "Re-cut" : "Cut clip"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            )}
+          </div>
+        </section>
+      )}
+
+      {!projectDone && readySections.length > 0 && (
+        <section className="reel-publish" aria-label="Send clips to Buffer">
+          <form className="reel-publish-form" onSubmit={handleSendAll}>
+            <div className="reel-send-heading"><div><h2>Ready to send</h2><p>{readySections.length} clips · {channels.length} channels{sent.length > 0 ? ` · ${sent.length} sent` : ""}</p></div><span className={`reel-connection${channels.length ? " reel-connection-on" : ""}`}><i />{channels.length ? "Buffer connected" : "Buffer offline"}</span></div>
+
+            <div className="reel-platform-fit">{platformGroups.map((group) => <p key={group.service}>{serviceLabel(group.service)} · {group.channels.length} channel{group.channels.length === 1 ? "" : "s"} · {platformEligible(group.service) ? "clip length fits" : group.service === "tiktok" ? "over TikTok’s 10-minute limit" : "Facebook video limit"}</p>)}</div>
+            <details className="reel-schedule"><summary>Schedule for later</summary><label htmlFor="reel-schedule">Start time</label><input id="reel-schedule" type="datetime-local" value={scheduleAt} onChange={(event) => setScheduleAt(event.target.value)} /></details>
+
+            <div className="reel-send-actions">
+              <button
+                type="submit"
+                name="bufferAction"
+                value="draft"
+                className="reel-button-primary"
+                disabled={Boolean(sending) || locked || !channels.length || readySections.length === 0}
+              >
+                {sending ? "Saving…" : `Save ${readySections.length} as drafts`}
+              </button>
+              <button
+                type="submit"
+                name="bufferAction"
+                value="queue"
+                className="reel-button-queue"
+                disabled={Boolean(sending) || locked || !channels.length || readySections.length === 0}
+              >
+                {sending ? `Sending ${sending.position}/${sending.total}` : "Add to all queues"}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {error && (
+        <div className="creator-message creator-message-error" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && !error && <div className="creator-message">{notice}</div>}
+    </div>
+  );
+}
+

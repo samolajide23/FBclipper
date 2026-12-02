@@ -3,6 +3,7 @@ import {
   createVideoSections,
   formatTimestamp,
   getYouTubeVideoId,
+  suggestClipLength,
 } from "./youtube";
 
 describe("getYouTubeVideoId", () => {
@@ -27,17 +28,37 @@ describe("getYouTubeVideoId", () => {
 });
 
 describe("createVideoSections", () => {
-  it("creates equal sections and shortens the final section", () => {
+  it("splits the source into equal sections using the selected target", () => {
     expect(createVideoSections(725, 300)).toEqual([
-      { index: 1, start: 0, end: 300 },
-      { index: 2, start: 300, end: 600 },
-      { index: 3, start: 600, end: 725 },
+      { index: 1, start: 0, end: 725 / 3 },
+      { index: 2, start: 725 / 3, end: (725 * 2) / 3 },
+      { index: 3, start: (725 * 2) / 3, end: 725 },
     ]);
   });
 
   it("returns no sections for invalid durations", () => {
     expect(createVideoSections(0, 300)).toEqual([]);
     expect(createVideoSections(100, 0)).toEqual([]);
+  });
+});
+
+describe("suggestClipLength", () => {
+  it("chooses targets from 3 to 5 minutes", () => {
+    for (const duration of [305, 600, 725, 890, 1200, 3600]) {
+      const length = suggestClipLength(duration);
+      expect(length).toBeGreaterThanOrEqual(180);
+      expect(length).toBeLessThanOrEqual(300);
+    }
+  });
+
+  it("chooses an even split near five minutes", () => {
+    expect(suggestClipLength(890)).toBe(300);
+    expect(suggestClipLength(480)).toBe(300);
+  });
+
+  it("falls back to a single clip for short or invalid input", () => {
+    expect(suggestClipLength(90)).toBe(300);
+    expect(suggestClipLength(0)).toBe(300);
   });
 });
 
