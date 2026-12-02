@@ -1,5 +1,5 @@
 /**
- * YouTube -> MP4 download service.
+ * YouTube download service and temporary FFmpeg clip worker.
  *
  * Runs yt-dlp in a container (it needs a filesystem and a minute of runtime,
  * neither of which a serverless function has), then uploads the result to R2.
@@ -10,7 +10,7 @@
  *   GET  /health             -> { ok, ytdlp }
  *
  * Env: R2_ACCOUNT_ID, R2_BUCKET_NAME, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
- *      R2_PUBLIC_BASE_URL, DOWNLOADER_TOKEN (shared secret), PORT, YTDLP_BIN.
+ *      R2_PUBLIC_BASE_URL, DOWNLOADER_TOKEN, CLIP_APP_ORIGINS, PORT, YTDLP_BIN.
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -21,6 +21,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import dotenv from "dotenv";
+import {
+  cleanupClipWorkerSessions,
+  handleClipSession,
+  handleClipWorkerRequest,
+} from "./clip-worker.mjs";
 
 dotenv.config();
 
@@ -273,12 +278,33 @@ const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
 
   if (req.method === "GET" && url.pathname === "/health") {
-    sendJson(res, 200, { ok: true, ytdlp: ytdlpBin, queued: jobs.size });
+    sendJson(res, 200, {
+      ok: true,
+      ytdlp: ytdlpBin,
+      ffmpeg: process.env.FFMPEG_PATH ?? "ffmpeg",
+      queued: jobs.size,
+    });
+    return;
+  }
+
+  if (url.pathname.startsWith("/clip/session/")) {
+    void handleClipWorkerRequest(req, res, url).catch((error) => {
+      console.error("Clip worker request failed:", error instanceof Error ? error.message : error);
+      if (!res.headersSent) sendJson(res, 500, { error: "Unexpected clip-worker error." });
+    });
     return;
   }
 
   if (!authorized(req)) {
     sendJson(res, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/clip/session") {
+    void handleClipSession(req, res).catch((error) => {
+      console.error("Could not create clip-worker session:", error instanceof Error ? error.message : error);
+      if (!res.headersSent) sendJson(res, 500, { error: "Could not start the clip worker." });
+    });
     return;
   }
 
@@ -338,4 +364,11 @@ const server = createServer((req, res) => {
 
 server.listen(port, "0.0.0.0", () => {
   console.log(`Downloader listening on :${port}`);
+});
+server.requestTimeout = 15 * 60 * 1000;
+
+server.on("close", () => {
+  void cleanupClipWorkerSessions().catch((error) => {
+    console.error("Could not clean up clip-worker sessions:", error instanceof Error ? error.message : error);
+  });
 });

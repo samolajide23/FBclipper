@@ -1,4 +1,4 @@
-# Render Blueprint for the yt-dlp download service (see downloader/).
+# Render Blueprint for the downloader and temporary FFmpeg clip worker.
 #
 # Deploy it from: https://dashboard.render.com/blueprint/new?repo=https://github.com/samolajide23/FBclipper
 # Render reads this file, builds downloader/Dockerfile and gives you a public
@@ -12,8 +12,7 @@ services:
     runtime: docker
     plan: free
     region: oregon
-    # Deployed from its own branch so the app's main branch is untouched.
-    branch: render-downloader
+    branch: main
     rootDir: downloader
     dockerfilePath: ./Dockerfile
     dockerContext: .
@@ -33,6 +32,9 @@ services:
         sync: false
       # Shared secret: must match DOWNLOADER_TOKEN in the web app's env.
       - key: DOWNLOADER_TOKEN
+        sync: false
+      # Comma-separated production and preview Vercel origins allowed to upload/cut.
+      - key: CLIP_APP_ORIGINS
         sync: false
       - key: NODE_ENV
         value: production

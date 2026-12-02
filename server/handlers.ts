@@ -4,6 +4,7 @@ import {
   bufferApiKey,
   callDownloader,
   downloaderConfigured,
+  downloaderBaseUrl,
   clipExists,
   clipPublicUrl,
   createBufferPost,
@@ -28,6 +29,7 @@ export function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
 
 const YOUTUBE_URL = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i;
 const DOWNLOADER_OFF = "Link downloads aren't configured. Set DOWNLOADER_URL to your downloader service.";
+const CLIP_WORKER_OFF = "Fast clip processing isn't configured. Set DOWNLOADER_URL to your Render worker.";
 
 export async function handleYouTubeStart(
   req: IncomingMessage,
@@ -72,6 +74,54 @@ export async function handleYouTubeStart(
   } catch {
     console.error("Download service unreachable");
     sendJson(res, 502, { error: "Could not reach the download service." });
+  }
+}
+
+export async function handleClipWorkerSession(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (!downloaderConfigured) {
+    sendJson(res, 503, { error: CLIP_WORKER_OFF });
+    return;
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch {
+    sendJson(res, 400, { error: "The clip-worker session request is invalid." });
+    return;
+  }
+  const expectedCuts = Number(body.expectedCuts);
+  if (!Number.isInteger(expectedCuts) || expectedCuts < 1 || expectedCuts > 100) {
+    sendJson(res, 400, { error: "The number of clips is invalid." });
+    return;
+  }
+
+  try {
+    const response = await callDownloader("/clip/session", {
+      method: "POST",
+      body: JSON.stringify({ expectedCuts }),
+    }, 60_000);
+    const data = (await response.json().catch(() => null)) as
+      | { sessionId?: string; sessionToken?: string; error?: string }
+      | null;
+    if (!response.ok || !data?.sessionId || !data.sessionToken) {
+      sendJson(res, response.status >= 400 ? response.status : 502, {
+        error: data?.error ?? "The clip worker could not start a session.",
+      });
+      return;
+    }
+
+    sendJson(res, 201, {
+      workerUrl: downloaderBaseUrl,
+      sessionId: data.sessionId,
+      sessionToken: data.sessionToken,
+    });
+  } catch (error) {
+    console.error("Clip worker unreachable:", error instanceof Error ? error.message : "Unknown");
+    sendJson(res, 502, { error: "Could not reach the clip worker." });
   }
 }
 

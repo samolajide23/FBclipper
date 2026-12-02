@@ -3,7 +3,7 @@ FROM node:22-slim
 ENV NODE_ENV=production
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
+  && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
 # YouTube changes frequently break the monthly stable release between

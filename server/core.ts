@@ -17,11 +17,11 @@ const r2AccessKeyId = process.env.R2_ACCESS_KEY_ID ?? "";
 const r2SecretAccessKey = process.env.R2_SECRET_ACCESS_KEY ?? "";
 const r2PublicBaseUrl = (process.env.R2_PUBLIC_BASE_URL ?? "").replace(/\/+$/, "");
 
-const downloaderUrl = (process.env.DOWNLOADER_URL ?? "").replace(/\/+$/, "");
+export const downloaderBaseUrl = (process.env.DOWNLOADER_URL ?? "").replace(/\/+$/, "");
 const downloaderToken = process.env.DOWNLOADER_TOKEN ?? "";
 
 /** The yt-dlp service is optional: without it the app only takes uploaded files. */
-export const downloaderConfigured = Boolean(downloaderUrl);
+export const downloaderConfigured = Boolean(downloaderBaseUrl);
 
 const CLIP_KEY_PATTERN = /^clips\/reel-[a-f0-9]{16}\.mp4$/;
 
@@ -88,15 +88,16 @@ export function readString(value: unknown): string {
 export async function callDownloader(
   path: string,
   init: RequestInit = {},
+  timeoutMs = 25_000,
 ): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
   if (downloaderToken) headers.set("Authorization", `Bearer ${downloaderToken}`);
 
-  return fetch(`${downloaderUrl}${path}`, {
+  return fetch(`${downloaderBaseUrl}${path}`, {
     ...init,
     headers,
-    signal: AbortSignal.timeout(25_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 

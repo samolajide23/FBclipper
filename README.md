@@ -1,6 +1,6 @@
-# Still
+# FBClipper
 
-A small, client-side YouTube viewer. Paste a YouTube video URL (or an 11-character video ID) to open it in YouTube's official embedded player. The player divides the timeline into clickable 45-second sections by default, with 15-, 30-, and 60-second options.
+FBClipper prepares vertical video clips with burned-in titles and can send them to Buffer.
 
 ## Run locally
 
@@ -9,13 +9,17 @@ npm install
 npm run dev
 ```
 
-Run the production build and URL parser tests with:
+Check changes with:
 
 ```sh
 npm run build
 npm test
 ```
 
-## Video handling
+## Vercel and the clip worker
 
-This app does not download videos, save links, or keep watch history. The link and section controls are held only in the current page's memory. Playback and duration are provided by YouTube's privacy-enhanced embedded player and IFrame API; YouTube may process playback and device data under its own policies.
+Vercel serves the app and its small API routes. Video cutting runs in the separate Render service defined by `render.yaml`; the browser uploads the source directly to that worker, so large video files do not pass through Vercel.
+
+Configure `DOWNLOADER_URL` and `DOWNLOADER_TOKEN` in Vercel. Set the same `DOWNLOADER_TOKEN` on Render, and set Render's `CLIP_APP_ORIGINS` to the exact Vercel production origin (plus any preview origins you use). Deploy the Render service from the repository's `main` branch with `downloader/` as its root directory.
+
+The worker holds each source in temporary local storage, removes it after the planned clips finish, and expires abandoned sessions after 30 minutes. Clip output is returned directly to the browser; it is uploaded to R2 only when sent to Buffer. The Render free plan may sleep between requests, so the first worker request can have a cold-start delay.
