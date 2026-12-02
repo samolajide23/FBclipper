@@ -281,6 +281,12 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   const clipSeconds = sectionList[0] ? sectionList[0].end - sectionList[0].start : 0;
   const platformEligible = (service: string) => service === "tiktok" ? clipSeconds <= 600 : service === "facebook" ? clipSeconds <= 14400 : false;
   const locked = Boolean(busy) || cuttingAll || Boolean(sending);
+  const queueButtonLabel = scheduleAt
+    ? `Schedule from ${new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(new Date(scheduleAt))}`
+    : "Schedule now";
 
   function resetAll() {
     setClips({});
@@ -719,7 +725,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
                 className="reel-button-queue"
                 disabled={Boolean(sending) || locked || !channels.length || readySections.length === 0}
               >
-                {sending ? `Sending ${sending.position}/${sending.total}` : "Add to all queues"}
+                {sending ? `Sending ${sending.position}/${sending.total}` : queueButtonLabel}
               </button>
             </div>
           </form>
