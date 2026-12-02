@@ -36,6 +36,6 @@ services:
         sync: false
       # Comma-separated Vercel origins allowed to upload sources and request clips.
       - key: CLIP_APP_ORIGINS
-        sync: false
+        value: "https://fbclipper.vercel.app"
       - key: NODE_ENV
         value: production
