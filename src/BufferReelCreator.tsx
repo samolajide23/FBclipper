@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   createTitleOverlayPngDataUrl,
   drawTitlePreview,
+  probeEncoderSupport,
   ReelClipProcessor,
 } from "./clipProcessor";
 import {
@@ -174,6 +175,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   const [scheduleAt, setScheduleAt] = useState("");
 
   const [buffer, setBuffer] = useState<BufferStatus | null>(null);
+  const [encoderSupport, setEncoderSupport] = useState<{ hardware: boolean; software: boolean } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [projectError, setProjectError] = useState("");
@@ -226,6 +228,21 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     return () => {
       active = false;
     };
+  }, []);
+
+  // Probe WebCodecs hardware acceleration on mount.
+  useEffect(() => {
+    let active = true;
+    void probeEncoderSupport().then((support) => {
+      if (!active) return;
+      setEncoderSupport({
+        hardware: support.hardware,
+        software: support.software,
+      });
+    }).catch(() => {
+      // Probe failed — state stays null, no error shown.
+    });
+    return () => { active = false; };
   }, []);
 
   // One object URL per finished clip.
@@ -615,6 +632,20 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
         <section className="reel-source" aria-label="Clips">
                 <div className="reel-source-head">
               <div><h2>Clips <span className="reel-ready-count">{readySections.length}/{sectionList.length} ready</span></h2><p>{formatTimestamp(duration)} · {(file!.size / 1048576).toFixed(1)} MB · portrait, full frame with black bars</p></div>
+            {encoderSupport && (
+              <div className={`encoder-status${encoderSupport.hardware ? " encoder-status-hw" : encoderSupport.software ? " encoder-status-sw" : " encoder-status-none"}`} title={
+                encoderSupport.hardware
+                  ? "Hardware acceleration enabled — fastest encoding"
+                  : encoderSupport.software
+                    ? "Software encoding only — slower on large videos"
+                    : "WebCodecs unavailable — clips may fail"
+              }>
+                <span className="encoder-status-dot" />
+                <span className="encoder-status-label">
+                  {encoderSupport.hardware ? "HW encode" : encoderSupport.software ? "SW encode" : "No encoder"}
+                </span>
+              </div>
+            )}
             <div className="reel-source-actions">
               <label className="section-length" title="Set the length of each clip">
                 <select

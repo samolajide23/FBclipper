@@ -226,7 +226,7 @@ export async function handleFastCut(
           end,
           SOFTWARE_WIDTH,
           SOFTWARE_HEIGHT,
-          ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"],
+          ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "23"],
           overlayFiles,
           titleOverlayPath,
         ));
@@ -239,7 +239,7 @@ export async function handleFastCut(
         end,
         SOFTWARE_WIDTH,
         SOFTWARE_HEIGHT,
-        ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20"],
+        ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "23"],
         overlayFiles,
         titleOverlayPath,
       ));

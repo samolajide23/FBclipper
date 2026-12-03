@@ -407,7 +407,7 @@ function createCutArgs(sourcePath, outputPath, start, end, layout, partPath, tit
       "-map", "[outv]", "-map", "0:a:0?",
       "-filter_complex",
       `[0:v]scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:force_original_aspect_ratio=decrease,pad=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT}:(ow-iw)/2:(oh-ih)/2:black,fps=30,setsar=1,format=yuv420p[base];[1:v]scale=${OUTPUT_WIDTH}:${OUTPUT_HEIGHT},format=rgba[title];[base][title]overlay=0:0:shortest=1,format=yuv420p[outv]`,
-      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+      "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "23",
       "-c:a", "copy", "-movflags", "+faststart",
       outputPath,
     ];
@@ -432,7 +432,7 @@ function createCutArgs(sourcePath, outputPath, start, end, layout, partPath, tit
     "-t", (end - start).toFixed(3),
     "-map", "0:v:0", "-map", "0:a:0?",
     "-vf", filters.join(","),
-    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+    "-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-crf", "23",
     "-c:a", "copy", "-movflags", "+faststart",
     outputPath,
   ];

@@ -20,6 +20,58 @@ const SMALL_WIDTH = 540;
 const SMALL_HEIGHT = 960;
 const REEL_FPS = 30;
 
+/** Encoder configuration used for pre-flight probing. */
+interface EncoderProbeConfig {
+  codec: string;
+  width: number;
+  height: number;
+  framerate: number;
+  bitrate: number;
+}
+
+/** Result of an encoder support probe. */
+export interface EncoderSupportResult {
+  hardware: boolean;
+  software: boolean;
+  preferred: "hardware" | "software" | "no-preference";
+}
+
+/**
+ * Probes VideoEncoder support for portrait H.264 encoding at reel resolution.
+ * Returns which acceleration modes are available so callers can pick the best config.
+ */
+export async function probeEncoderSupport(): Promise<EncoderSupportResult> {
+  if (typeof VideoEncoder === "undefined") {
+    return { hardware: false, software: false, preferred: "no-preference" };
+  }
+
+  const probeConfig: EncoderProbeConfig = {
+    codec: "avc1.640034", // High profile — good compatibility
+    width: REEL_WIDTH,
+    height: REEL_HEIGHT,
+    framerate: REEL_FPS,
+    bitrate: 5_000_000,
+  };
+
+  const hw = await VideoEncoder.isConfigSupported({ ...probeConfig, hardwareAcceleration: "prefer-hardware" });
+  const sw = await VideoEncoder.isConfigSupported({ ...probeConfig, hardwareAcceleration: "prefer-software" });
+
+  if (hw.supported) {
+    return { hardware: true, software: sw.supported ?? false, preferred: "hardware" };
+  }
+  if (sw.supported) {
+    return { hardware: false, software: true, preferred: "software" };
+  }
+
+  // Fall back to default (no-preference) — some browsers only support this
+  const def = await VideoEncoder.isConfigSupported(probeConfig);
+  if (def.supported) {
+    return { hardware: false, software: false, preferred: "no-preference" };
+  }
+
+  return { hardware: false, software: false, preferred: "no-preference" };
+}
+
 export type ClipMode = "quick" | "vertical";
 
 /**
@@ -52,17 +104,15 @@ export class ReelClipProcessor {
       return this.createQuickClip(video, section, onProgress);
     }
 
+    // Pre-flight probe: determine which encoder paths are available before
+    // attempting Conversion.init, avoiding wasted work on unsupported configs.
+    const support = await probeEncoderSupport();
+
     let lastError: unknown;
-    const encoderOptions = [
-      { width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-hardware" as const },
-      { width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "no-preference" as const },
-      { width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-hardware" as const },
-      { width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "no-preference" as const },
-      { width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-software" as const },
-      { width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-hardware" as const },
-      { width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "no-preference" as const },
-      { width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-software" as const },
-    ];
+    // Build an ordered fallback list that starts with the best available path.
+    // High-resolution hardware-first when possible, then progressively smaller
+    // or software-only options only if higher tiers fail.
+    const encoderOptions = buildEncoderFallbackChain(support);
     for (const { width, height, acceleration } of encoderOptions) {
       const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(video) });
       const target = new BufferTarget();
@@ -420,6 +470,54 @@ function wrapTitle(
   }
   if (line) lines.push(line);
   return lines;
+}
+
+/**
+ * Build an ordered list of encoder configurations, starting with the best
+ * available path based on pre-flight probe results.
+ */
+function buildEncoderFallbackChain(support: EncoderSupportResult): Array<{
+  width: number;
+  height: number;
+  acceleration: "prefer-hardware" | "no-preference" | "prefer-software";
+}> {
+  const options: Array<{
+    width: number;
+    height: number;
+    acceleration: "prefer-hardware" | "no-preference" | "prefer-software";
+  }> = [];
+
+  // Tier 1: Full resolution (1080x1920) — preferred when hardware is available
+  if (support.hardware) {
+    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-hardware" });
+  }
+  if (support.preferred === "no-preference") {
+    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "no-preference" });
+  } else if (support.software) {
+    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-software" });
+  }
+
+  // Tier 2: Medium resolution (720x1280) — good balance for weaker devices
+  if (support.hardware) {
+    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-hardware" });
+  }
+  if (support.preferred === "no-preference") {
+    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "no-preference" });
+  } else if (support.software) {
+    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-software" });
+  }
+
+  // Tier 3: Small resolution (540x960) — last resort for very limited hardware
+  if (support.hardware) {
+    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-hardware" });
+  }
+  if (support.preferred === "no-preference") {
+    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "no-preference" });
+  } else if (support.software) {
+    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-software" });
+  }
+
+  return options;
 }
 
 function containedVideoBounds(
