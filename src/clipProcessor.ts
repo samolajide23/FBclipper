@@ -147,15 +147,22 @@ export class ReelClipProcessor {
           trim: { start: section.start, end: section.end },
         });
       } catch (error) {
-        throw new Error(`This video can't be read. ${message(error)}`.trim());
+        // Conversion.init can fail when the selected hardwareAcceleration path
+        // isn't supported — fall through to the next fallback option instead of
+        // throwing immediately.
+        lastError = error;
+        continue;
       }
 
       if (!conversion.isValid) {
+        lastError = new Error(explainDiscarded(conversion));
         const noEncoder = conversion.discardedTracks.some(
           (entry) => entry.reason === "no_encodable_target_codec",
         );
         if (noEncoder && width > SMALL_WIDTH) continue;
-        throw new Error(explainDiscarded(conversion));
+        // If valid at this resolution, try smaller resolutions before giving up.
+        if (width > SMALL_WIDTH) continue;
+        throw lastError;
       }
 
       this.conversion = conversion;
@@ -491,30 +498,33 @@ function buildEncoderFallbackChain(support: EncoderSupportResult): Array<{
   if (support.hardware) {
     options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-hardware" });
   }
+  if (support.software) {
+    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-software" });
+  }
   if (support.preferred === "no-preference") {
     options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "no-preference" });
-  } else if (support.software) {
-    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-software" });
   }
 
   // Tier 2: Medium resolution (720x1280) — good balance for weaker devices
   if (support.hardware) {
     options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-hardware" });
   }
+  if (support.software) {
+    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-software" });
+  }
   if (support.preferred === "no-preference") {
     options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "no-preference" });
-  } else if (support.software) {
-    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-software" });
   }
 
   // Tier 3: Small resolution (540x960) — last resort for very limited hardware
   if (support.hardware) {
     options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-hardware" });
   }
+  if (support.software) {
+    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-software" });
+  }
   if (support.preferred === "no-preference") {
     options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "no-preference" });
-  } else if (support.software) {
-    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-software" });
   }
 
   return options;
