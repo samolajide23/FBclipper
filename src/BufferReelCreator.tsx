@@ -655,9 +655,16 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
               </div>
             )}
             {lastEncoderInfo && (
-              <span className="encoder-status-detail" title="This is the successful WebCodecs configuration requested by the app. Browsers do not reveal whether the actual encoder used hardware.">
-                Last export: {lastEncoderInfo.width}x{lastEncoderInfo.height}, {lastEncoderInfo.acceleration} requested, {(lastEncoderInfo.elapsedMs / 1000).toFixed(1)}s
-              </span>
+              <>
+                <span className="encoder-status-detail" title="This is the successful WebCodecs configuration requested by the app. Browsers do not reveal whether the actual encoder used hardware.">
+                  Last export: {lastEncoderInfo.width}x{lastEncoderInfo.height}, {lastEncoderInfo.acceleration} requested, {(lastEncoderInfo.elapsedMs / 1000).toFixed(1)}s
+                </span>
+                {lastEncoderInfo.failedAttempts.length > 0 && (
+                  <span className="encoder-status-detail" title={lastEncoderInfo.failedAttempts.join("; ")}>
+                    Fallbacks: {lastEncoderInfo.failedAttempts.map((attempt) => attempt.slice(0, 80)).join("; ")}
+                  </span>
+                )}
+              </>
             )}
             <div className="reel-source-actions">
               <label className="section-length" title="Set the length of each clip">

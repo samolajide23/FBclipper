@@ -41,6 +41,7 @@ export interface ClipEncodingInfo {
   height: number;
   acceleration: "prefer-hardware" | "no-preference" | "prefer-software";
   elapsedMs: number;
+  failedAttempts: string[];
 }
 
 /**
@@ -119,6 +120,7 @@ export class ReelClipProcessor {
     const encodingStartedAt = performance.now();
 
     let lastError: unknown;
+    const failedAttempts: string[] = [];
     // Build an ordered fallback list that starts with the best available path.
     // High-resolution hardware-first when possible, then progressively smaller
     // or software-only options only if higher tiers fail.
@@ -161,11 +163,13 @@ export class ReelClipProcessor {
         // isn't supported — fall through to the next fallback option instead of
         // throwing immediately.
         lastError = error;
+        failedAttempts.push(`${width}x${height} ${acceleration}: ${message(error)}`);
         continue;
       }
 
       if (!conversion.isValid) {
         lastError = new Error(explainDiscarded(conversion));
+        failedAttempts.push(`${width}x${height} ${acceleration}: ${message(lastError)}`);
         const noEncoder = conversion.discardedTracks.some(
           (entry) => entry.reason === "no_encodable_target_codec",
         );
@@ -184,6 +188,7 @@ export class ReelClipProcessor {
       } catch (error) {
         lastError = error;
         const detail = message(error);
+        failedAttempts.push(`${width}x${height} ${acceleration}: ${detail}`);
         if (!/encoding\s*error|unsupported configuration|isconfigsupported|not supported/i.test(detail)) {
           throw new Error(`Could not cut this clip. ${detail}`.trim());
         }
@@ -201,6 +206,7 @@ export class ReelClipProcessor {
         height,
         acceleration,
         elapsedMs: Math.round(performance.now() - encodingStartedAt),
+        failedAttempts,
       };
       onProgress(100);
       return new Blob([buffer], { type: "video/mp4" });

@@ -1874,6 +1874,8 @@ body {
 .encoder-status-detail {
   color: #68746b;
   font-size: 10px;
+  max-width: 430px;
+  overflow-wrap: anywhere;
 }
 
 .reel-source-actions { justify-content: flex-end; }
