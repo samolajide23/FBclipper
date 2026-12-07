@@ -297,24 +297,16 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   const cutProgress = sectionList.length > 0
     ? Math.round(((readySections.length + (cuttingAll && activeClipProgress >= 0 ? activeClipProgress / 100 : 0)) / sectionList.length) * 100)
     : 0;
-  const channels = buffer?.channels.filter((item) => ["facebook", "tiktok", "youtube"].includes(item.service)) ?? [];
-  const platformGroups = ["facebook", "tiktok", "youtube"].map((service) => ({
+  const channels = buffer?.channels.filter((item) => ["facebook", "tiktok"].includes(item.service)) ?? [];
+  const platformGroups = ["facebook", "tiktok"].map((service) => ({
     service,
     channels: channels.filter((item) => item.service === service),
   })).filter((group) => group.channels.length > 0);
-  const serviceLabel = (service: string) => ({
-    facebook: "Facebook Reels portrait",
-    tiktok: "TikTok portrait",
-    youtube: "YouTube Shorts (under 3 min)",
-  }[service] ?? service);
+  const serviceLabel = (service: string) => ({ facebook: "Facebook Reels portrait", tiktok: "TikTok portrait" }[service] ?? service);
   const clipSeconds = sectionList[0] ? sectionList[0].end - sectionList[0].start : 0;
   const platformEligible = (service: string) => service === "tiktok"
     ? clipSeconds <= 600
-    : service === "facebook"
-      ? clipSeconds <= 14400
-      : service === "youtube"
-        ? clipSeconds < 180
-        : false;
+    : service === "facebook" ? clipSeconds <= 14400 : false;
   const locked = Boolean(busy) || cuttingAll || Boolean(sending);
   const queueButtonLabel = scheduleAt
     ? `Schedule from ${new Intl.DateTimeFormat(undefined, {
@@ -505,7 +497,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     const saveToDraft = submitter?.value === "draft";
     if (channels.length === 0) {
-      setError("Connect a Facebook, TikTok, or YouTube channel in Buffer first.");
+      setError("Connect a Facebook or TikTok channel in Buffer first.");
       return;
     }
 
@@ -596,7 +588,6 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
             channelId: channel.id,
             service: channel.service,
             text: clipText(section.index),
-            durationSeconds: String(section.end - section.start),
           };
           if (saveToDraft) body.saveToDraft = "true";
           if (saveToDraft && firstAt) {

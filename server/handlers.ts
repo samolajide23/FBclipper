@@ -178,7 +178,7 @@ export async function handleStatus(
     }
 
     const channels = await getBufferChannels(orgs[0].id);
-    const supportedChannels = channels.filter((channel) => ["facebook", "tiktok", "youtube"].includes(channel.service));
+    const supportedChannels = channels.filter((channel) => ["facebook", "tiktok"].includes(channel.service));
 
     sendJson(res, 200, {
       connected: true,
@@ -239,7 +239,6 @@ export async function handlePublish(
   const key = readString(body.key);
   const channelId = readString(body.channelId);
   const service = readString(body.service);
-  const durationSeconds = Number(body.durationSeconds);
   const text = readString(body.text) || "New reel";
   const scheduleAt = readString(body.scheduleAt);
   const saveToDraft = body.saveToDraft === true || readString(body.saveToDraft) === "true";
@@ -252,8 +251,8 @@ export async function handlePublish(
     sendJson(res, 400, { error: "Select a supported Buffer channel to publish to." });
     return;
   }
-  if (!["facebook", "tiktok", "youtube"].includes(service)) {
-    sendJson(res, 400, { error: "Choose a Facebook, TikTok, or YouTube channel." });
+  if (!["facebook", "tiktok"].includes(service)) {
+    sendJson(res, 400, { error: "Choose a Facebook or TikTok channel." });
     return;
   }
 
@@ -282,7 +281,6 @@ export async function handlePublish(
       service,
       text,
       mediaUrl: clipPublicUrl(key),
-      durationSeconds: Number.isFinite(durationSeconds) ? durationSeconds : 0,
       dueAt,
       saveToDraft,
     });
