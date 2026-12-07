@@ -391,16 +391,16 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     }
 
     const partLabel = `PART ${section.index}/${sectionList.length}`;
-    const titleOverlayPng = await createTitleOverlayPngDataUrl(
-      caption.trim(),
-      partLabel,
-      videoMetadata,
-      hookWords,
-    );
     const localFastCut = window.location.hostname === "localhost"
       || window.location.hostname === "127.0.0.1";
     if (localFastCut) {
       try {
+        const titleOverlayPng = await createTitleOverlayPngDataUrl(
+          caption.trim(),
+          partLabel,
+          videoMetadata,
+          hookWords,
+        );
         let cachedSource = fastCutSourceRef.current;
         if (!cachedSource || cachedSource.file !== file) {
           setBusy({ index: section.index, label: "Loading local source", progress: -1 });
