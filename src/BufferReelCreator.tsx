@@ -5,6 +5,7 @@ import {
   probeEncoderSupport,
   ReelClipProcessor,
 } from "./clipProcessor";
+import type { ClipEncodingInfo } from "./clipProcessor";
 import {
   CLIP_LENGTH_OPTIONS,
   createVideoSections,
@@ -179,6 +180,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
 
   const [buffer, setBuffer] = useState<BufferStatus | null>(null);
   const [encoderSupport, setEncoderSupport] = useState<{ hardware: boolean; software: boolean } | null>(null);
+  const [lastEncoderInfo, setLastEncoderInfo] = useState<ClipEncodingInfo | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [projectError, setProjectError] = useState("");
@@ -378,6 +380,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   async function cutClip(section: VideoSection): Promise<void> {
     const processor = processorRef.current;
     if (!processor || !file) throw new Error("Choose a video first.");
+    setLastEncoderInfo(null);
 
     let videoMetadata = videoMetadataRef.current;
     if (videoMetadata?.file !== file) {
@@ -447,6 +450,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       width: videoMetadata.width,
       height: videoMetadata.height,
     }, hookWords);
+    setLastEncoderInfo(processor.lastEncodingInfo);
     setClips((current) => ({ ...current, [section.index]: vertical }));
   }
 
@@ -639,16 +643,21 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
             {encoderSupport && (
               <div className={`encoder-status${encoderSupport.hardware ? " encoder-status-hw" : encoderSupport.software ? " encoder-status-sw" : " encoder-status-none"}`} title={
                 encoderSupport.hardware
-                  ? "Hardware acceleration enabled — fastest encoding"
+                  ? "The browser reports hardware acceleration support; actual encoder use is not exposed."
                   : encoderSupport.software
-                    ? "Software encoding only — slower on large videos"
+                    ? "The browser reports software encoding support."
                     : "WebCodecs unavailable — clips may fail"
               }>
                 <span className="encoder-status-dot" />
                 <span className="encoder-status-label">
-                  {encoderSupport.hardware ? "HW encode" : encoderSupport.software ? "SW encode" : "No encoder"}
+                  {encoderSupport.hardware ? "HW available" : encoderSupport.software ? "SW available" : "No encoder"}
                 </span>
               </div>
+            )}
+            {lastEncoderInfo && (
+              <span className="encoder-status-detail" title="This is the successful WebCodecs configuration requested by the app. Browsers do not reveal whether the actual encoder used hardware.">
+                Last export: {lastEncoderInfo.width}x{lastEncoderInfo.height}, {lastEncoderInfo.acceleration} requested, {(lastEncoderInfo.elapsedMs / 1000).toFixed(1)}s
+              </span>
             )}
             <div className="reel-source-actions">
               <label className="section-length" title="Set the length of each clip">

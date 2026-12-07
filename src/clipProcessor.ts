@@ -36,6 +36,13 @@ export interface EncoderSupportResult {
   preferred: "hardware" | "software" | "no-preference";
 }
 
+export interface ClipEncodingInfo {
+  width: number;
+  height: number;
+  acceleration: "prefer-hardware" | "no-preference" | "prefer-software";
+  elapsedMs: number;
+}
+
 /**
  * Probes VideoEncoder support for portrait H.264 encoding at reel resolution.
  * Returns which acceleration modes are available so callers can pick the best config.
@@ -79,6 +86,7 @@ export type ClipMode = "quick" | "vertical";
  */
 export class ReelClipProcessor {
   private conversion: Conversion | null = null;
+  lastEncodingInfo: ClipEncodingInfo | null = null;
 
   async createClip(
     video: File,
@@ -104,9 +112,11 @@ export class ReelClipProcessor {
       return this.createQuickClip(video, section, onProgress);
     }
 
+    this.lastEncodingInfo = null;
     // Pre-flight probe: determine which encoder paths are available before
     // attempting Conversion.init, avoiding wasted work on unsupported configs.
     const support = await probeEncoderSupport();
+    const encodingStartedAt = performance.now();
 
     let lastError: unknown;
     // Build an ordered fallback list that starts with the best available path.
@@ -186,6 +196,12 @@ export class ReelClipProcessor {
 
       const buffer = target.buffer;
       if (!buffer || buffer.byteLength === 0) throw new Error("The clip came back empty.");
+      this.lastEncodingInfo = {
+        width,
+        height,
+        acceleration,
+        elapsedMs: Math.round(performance.now() - encodingStartedAt),
+      };
       onProgress(100);
       return new Blob([buffer], { type: "video/mp4" });
     }

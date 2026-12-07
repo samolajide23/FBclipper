@@ -1871,6 +1871,10 @@ body {
   border: 1px solid #f8bbd0;
 }
 .encoder-status-none .encoder-status-dot { background: #e53935; }
+.encoder-status-detail {
+  color: #68746b;
+  font-size: 10px;
+}
 
 .reel-source-actions { justify-content: flex-end; }
 .reel-caption-layout {
