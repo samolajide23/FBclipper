@@ -72,13 +72,13 @@ export function createVideoSections(
   }));
 }
 
-/** Dynamic target lengths offered in the UI, in seconds. */
-export const CLIP_LENGTH_OPTIONS = [240, 270, 300];
+/** Target lengths offered in the UI, capped at 2:59 for YouTube Shorts. */
+export const CLIP_LENGTH_OPTIONS = [120, 150, 179];
 
 const CLIP_LENGTH_MAX = CLIP_LENGTH_OPTIONS[CLIP_LENGTH_OPTIONS.length - 1];
 
 /**
- * Chooses the target that produces equal parts closest to the five-minute default.
+ * Chooses the target that produces equal parts closest to two and a half minutes.
  *
  * A video no longer than one clip becomes a single clip of its own length.
  */
@@ -95,7 +95,7 @@ export function suggestClipLength(durationSeconds: number): number {
   for (const option of [...CLIP_LENGTH_OPTIONS].reverse()) {
     const parts = Math.ceil(durationSeconds / option);
     const equalPart = durationSeconds / parts;
-    const score = Math.abs(equalPart - 285);
+    const score = Math.abs(equalPart - 150);
     if (bestTail < 0 || score < bestTail) {
       best = option;
       bestTail = score;

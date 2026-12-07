@@ -178,7 +178,7 @@ export async function handleStatus(
     }
 
     const channels = await getBufferChannels(orgs[0].id);
-    const supportedChannels = channels.filter((channel) => ["facebook", "tiktok"].includes(channel.service));
+    const supportedChannels = channels.filter((channel) => ["facebook", "tiktok", "youtube"].includes(channel.service));
 
     sendJson(res, 200, {
       connected: true,
@@ -252,8 +252,8 @@ export async function handlePublish(
     sendJson(res, 400, { error: "Select a supported Buffer channel to publish to." });
     return;
   }
-  if (!["facebook", "tiktok"].includes(service)) {
-    sendJson(res, 400, { error: "Choose a Facebook or TikTok channel." });
+  if (!["facebook", "tiktok", "youtube"].includes(service)) {
+    sendJson(res, 400, { error: "Choose a Facebook, TikTok, or YouTube channel." });
     return;
   }
 

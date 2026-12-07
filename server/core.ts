@@ -248,7 +248,7 @@ export async function createBufferPost(params: {
   if (params.service === "facebook") {
     input.metadata = { facebook: { type: "post" } };
   } else if (params.service === "youtube") {
-    input.metadata = { youtube: { type: params.durationSeconds <= 180 ? "short" : "regularVideo", title: params.text.slice(0, 100), categoryId: "22" } };
+    input.metadata = { youtube: { type: params.durationSeconds < 180 ? "short" : "regularVideo", title: params.text.slice(0, 100), categoryId: "22" } };
   }
   if (params.dueAt) input.dueAt = params.dueAt;
   if (params.saveToDraft) input.saveToDraft = true;

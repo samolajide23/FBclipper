@@ -40,25 +40,33 @@ describe("createVideoSections", () => {
     expect(createVideoSections(0, 300)).toEqual([]);
     expect(createVideoSections(100, 0)).toEqual([]);
   });
+
+  it("keeps every generated YouTube clip under three minutes", () => {
+    const sections = createVideoSections(240, 179);
+
+    expect(sections).toHaveLength(2);
+    expect(sections.every((section) => section.end - section.start < 180)).toBe(true);
+    expect(sections[sections.length - 1]?.end).toBe(240);
+  });
 });
 
 describe("suggestClipLength", () => {
-  it("chooses targets from 3 to 5 minutes", () => {
+  it("chooses targets from 2 minutes to 2:59", () => {
     for (const duration of [305, 600, 725, 890, 1200, 3600]) {
       const length = suggestClipLength(duration);
-      expect(length).toBeGreaterThanOrEqual(180);
-      expect(length).toBeLessThanOrEqual(300);
+      expect(length).toBeGreaterThanOrEqual(120);
+      expect(length).toBeLessThanOrEqual(179);
     }
   });
 
-  it("chooses an even split near five minutes", () => {
-    expect(suggestClipLength(890)).toBe(300);
-    expect(suggestClipLength(480)).toBe(300);
+  it("chooses an even split near two and a half minutes", () => {
+    expect(suggestClipLength(890)).toBe(150);
+    expect(suggestClipLength(480)).toBe(179);
   });
 
   it("falls back to a single clip for short or invalid input", () => {
-    expect(suggestClipLength(90)).toBe(300);
-    expect(suggestClipLength(0)).toBe(300);
+    expect(suggestClipLength(90)).toBe(179);
+    expect(suggestClipLength(0)).toBe(179);
   });
 });
 
