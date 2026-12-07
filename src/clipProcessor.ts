@@ -506,8 +506,8 @@ export function buildEncoderFallbackChain(support: EncoderSupportResult): Array<
 }> {
   const accelerations: Array<"prefer-hardware" | "no-preference" | "prefer-software"> = [];
   if (support.hardware) accelerations.push("prefer-hardware");
-  if (support.software) accelerations.push("prefer-software");
   accelerations.push("no-preference");
+  if (support.software) accelerations.push("prefer-software");
 
   return [
     { width: REEL_WIDTH, height: REEL_HEIGHT },

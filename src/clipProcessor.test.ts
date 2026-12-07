@@ -16,6 +16,20 @@ describe("buildEncoderFallbackChain", () => {
     expect(options).toHaveLength(6);
   });
 
+  it("tries the browser default before explicitly preferring software", () => {
+    const options = buildEncoderFallbackChain({
+      hardware: true,
+      software: true,
+      preferred: "hardware",
+    });
+
+    expect(options.slice(0, 3)).toEqual([
+      { width: 1080, height: 1920, acceleration: "prefer-hardware" },
+      { width: 1080, height: 1920, acceleration: "no-preference" },
+      { width: 1080, height: 1920, acceleration: "prefer-software" },
+    ]);
+  });
+
   it("still tries the default encoder mode when neither preference probes successfully", () => {
     const options = buildEncoderFallbackChain({
       hardware: false,
