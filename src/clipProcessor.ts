@@ -174,11 +174,11 @@ export class ReelClipProcessor {
       } catch (error) {
         lastError = error;
         const detail = message(error);
-        if (!/unsupported configuration|isconfigsupported|not supported/i.test(detail)) {
+        if (!/encoding\s*error|unsupported configuration|isconfigsupported|not supported/i.test(detail)) {
           throw new Error(`Could not cut this clip. ${detail}`.trim());
         }
         // Browsers and devices vary in WebCodecs encoder support. Fall back
-        // through hardware/software and smaller portrait sizes on configure errors.
+        // through other encoder modes and smaller portrait sizes on encoder errors.
         continue;
       } finally {
         this.conversion = null;
@@ -483,51 +483,25 @@ function wrapTitle(
  * Build an ordered list of encoder configurations, starting with the best
  * available path based on pre-flight probe results.
  */
-function buildEncoderFallbackChain(support: EncoderSupportResult): Array<{
+export function buildEncoderFallbackChain(support: EncoderSupportResult): Array<{
   width: number;
   height: number;
   acceleration: "prefer-hardware" | "no-preference" | "prefer-software";
 }> {
-  const options: Array<{
-    width: number;
-    height: number;
-    acceleration: "prefer-hardware" | "no-preference" | "prefer-software";
-  }> = [];
+  const accelerations: Array<"prefer-hardware" | "no-preference" | "prefer-software"> = [];
+  if (support.hardware) accelerations.push("prefer-hardware");
+  if (support.software) accelerations.push("prefer-software");
+  accelerations.push("no-preference");
 
-  // Tier 1: Full resolution (1080x1920) — preferred when hardware is available
-  if (support.hardware) {
-    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-hardware" });
-  }
-  if (support.software) {
-    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "prefer-software" });
-  }
-  if (support.preferred === "no-preference") {
-    options.push({ width: REEL_WIDTH, height: REEL_HEIGHT, acceleration: "no-preference" });
-  }
-
-  // Tier 2: Medium resolution (720x1280) — good balance for weaker devices
-  if (support.hardware) {
-    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-hardware" });
-  }
-  if (support.software) {
-    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "prefer-software" });
-  }
-  if (support.preferred === "no-preference") {
-    options.push({ width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT, acceleration: "no-preference" });
-  }
-
-  // Tier 3: Small resolution (540x960) — last resort for very limited hardware
-  if (support.hardware) {
-    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-hardware" });
-  }
-  if (support.software) {
-    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "prefer-software" });
-  }
-  if (support.preferred === "no-preference") {
-    options.push({ width: SMALL_WIDTH, height: SMALL_HEIGHT, acceleration: "no-preference" });
-  }
-
-  return options;
+  return [
+    { width: REEL_WIDTH, height: REEL_HEIGHT },
+    { width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT },
+    { width: SMALL_WIDTH, height: SMALL_HEIGHT },
+  ].flatMap(({ width, height }) => accelerations.map((acceleration) => ({
+    width,
+    height,
+    acceleration,
+  })));
 }
 
 function containedVideoBounds(
