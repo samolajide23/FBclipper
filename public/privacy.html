@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Privacy policy for Still, a private video clipping and publishing tool." />
+    <title>Privacy Policy — Still</title>
+    <style>
+      :root { color-scheme: light; font-family: "Segoe UI", Arial, sans-serif; color: #252724; background: #f6f7f5; }
+      * { box-sizing: border-box; }
+      body { margin: 0; padding: 32px 16px; }
+      main { max-width: 780px; margin: 0 auto; padding: 32px; border: 1px solid #e4e9e3; border-radius: 18px; background: #fff; line-height: 1.65; }
+      h1, h2 { color: #26372a; line-height: 1.25; }
+      h1 { margin-top: 0; }
+      h2 { margin-top: 28px; font-size: 19px; }
+      a { color: #2f704f; }
+      .updated { color: #68746b; font-size: 14px; }
+      @media (max-width: 560px) { main { padding: 24px 20px; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><a href="/">Back to Still</a></p>
+      <h1>Privacy Policy</h1>
+      <p class="updated">Last updated: December 8, 2026</p>
+
+      <p>Still is a private video clipping and publishing tool. This policy explains what information the service handles and how it is used.</p>
+
+      <h2>Information we handle</h2>
+      <ul>
+        <li><strong>Google and YouTube account information:</strong> Google OAuth is used to sign you in and authorize YouTube uploads. The verified email is held in a signed session cookie, and the app checks the selected channel ID against the channel you configured before allowing access. It does not store channel profile or audience information from this check.</li>
+        <li><strong>Video and publishing information:</strong> video clips, titles, descriptions, visibility choices, and scheduled times that you provide or create in the app.</li>
+        <li><strong>Project history:</strong> project names, generated clip boundaries, captions, and per-clip Facebook/YouTube delivery records needed to restore saved projects.</li>
+        <li><strong>Video links:</strong> if you use the YouTube-link download feature, the submitted URL is sent to the service's Render-hosted downloader to process your request.</li>
+      </ul>
+
+      <h2>How information is used and shared</h2>
+      <p>Video files selected from your device are processed in your browser. For a direct YouTube upload, the browser sends the selected clip and publishing details to YouTube using a short-lived access token; the video does not pass through our server.</p>
+      <p>Generated clips and project manifests are archived in the configured Cloudflare R2 bucket so projects can be reopened. The original source video is not archived. The selected bucket is public, so anyone who obtains a saved clip or manifest URL may be able to access its contents. Random project IDs reduce guessability but do not make public objects private.</p>
+      <p>If you choose to send clips through Buffer, generated clips are uploaded to Cloudflare R2 and shared with Buffer using a public media URL so Buffer can retrieve them. Anyone who obtains that URL may be able to access the clip while it remains stored.</p>
+      <p>Google and YouTube process information as needed to provide sign-in and uploads. Vercel hosts the app and its server functions; Cloudflare provides object storage; Buffer receives clips and post details only when you choose that workflow. We do not sell personal information or use it for advertising.</p>
+
+      <h2>Storage and security</h2>
+      <p>The YouTube refresh token is encrypted with AES-256-GCM before it is stored in Cloudflare R2; its encryption key is kept separately in server configuration. A signed, HttpOnly cookie maintains the app session. A short-lived YouTube access token is temporarily provided to your browser only to complete a direct upload.</p>
+
+      <h2>Retention and your choices</h2>
+      <p>App sessions expire after seven days. The encrypted YouTube connection token is retained until it is manually deleted. You can revoke the app's Google access in your <a href="https://myaccount.google.com/permissions">Google Account permissions</a>. Revoking access prevents future authorization but does not automatically remove an encrypted copy already stored by the app.</p>
+      <p>Deleting a saved project removes its project manifest and archived clips. Separate temporary media uploaded for Buffer remains in the configured Cloudflare R2 bucket until removed by the bucket owner or an applicable storage lifecycle rule. Videos uploaded to YouTube are managed through your YouTube account.</p>
+      <p>For privacy questions or a request to delete stored connection data, contact the developer using the support contact configured for this app in Google Cloud.</p>
+
+      <h2>Google API data</h2>
+      <p>Still's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+    </main>
+  </body>
+</html>

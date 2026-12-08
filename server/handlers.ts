@@ -1,5 +1,13 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  handleAuthCallback,
+  handleAuthLogout,
+  handleAuthStart,
+  handleAuthStatus,
+  handleYoutubeUploadSession,
+  requireAppSession,
+} from "./auth.js";
+import {
   MEDIA_CONFIG_ERROR,
   bufferApiKey,
   callDownloader,
@@ -17,6 +25,11 @@ import {
   readString,
   sendJson,
 } from "./core.js";
+export {
+  handleProject,
+  handleProjectClipUpload,
+  handleProjects,
+} from "./projectHandlers.js";
 
 export function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
   sendJson(res, 200, {
@@ -27,6 +40,14 @@ export function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
   });
 }
 
+export {
+  handleAuthCallback,
+  handleAuthLogout,
+  handleAuthStart,
+  handleAuthStatus,
+  handleYoutubeUploadSession,
+};
+
 const YOUTUBE_URL = /^https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\//i;
 const DOWNLOADER_OFF = "Link downloads aren't configured. Set DOWNLOADER_URL to your downloader service.";
 const CLIP_WORKER_OFF = "Fast clip processing isn't configured. Set DOWNLOADER_URL to your Render worker.";
@@ -35,6 +56,7 @@ export async function handleYouTubeStart(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (!requireAppSession(req, res)) return;
   if (!downloaderConfigured) {
     sendJson(res, 503, { error: DOWNLOADER_OFF });
     return;
@@ -81,6 +103,7 @@ export async function handleClipWorkerSession(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (!requireAppSession(req, res)) return;
   if (!downloaderConfigured) {
     sendJson(res, 503, { error: CLIP_WORKER_OFF });
     return;
@@ -129,6 +152,7 @@ export async function handleYouTubeJob(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (!requireAppSession(req, res)) return;
   if (!downloaderConfigured) {
     sendJson(res, 503, { error: DOWNLOADER_OFF });
     return;
@@ -156,9 +180,10 @@ export async function handleYouTubeJob(
 }
 
 export async function handleStatus(
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (!requireAppSession(req, res)) return;
   if (!bufferApiKey) {
     sendJson(res, 503, { error: "Buffer API key not configured." });
     return;
@@ -178,7 +203,7 @@ export async function handleStatus(
     }
 
     const channels = await getBufferChannels(orgs[0].id);
-    const supportedChannels = channels.filter((channel) => ["facebook", "tiktok"].includes(channel.service));
+    const supportedChannels = channels.filter((channel) => channel.service === "facebook");
 
     sendJson(res, 200, {
       connected: true,
@@ -199,9 +224,10 @@ export async function handleStatus(
 }
 
 export async function handlePresign(
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (!requireAppSession(req, res)) return;
   if (!mediaConfigured) {
     sendJson(res, 503, { error: MEDIA_CONFIG_ERROR });
     return;
@@ -219,6 +245,7 @@ export async function handlePublish(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
+  if (!requireAppSession(req, res)) return;
   if (!bufferApiKey) {
     sendJson(res, 503, { error: "Buffer API key not configured." });
     return;
@@ -251,8 +278,8 @@ export async function handlePublish(
     sendJson(res, 400, { error: "Select a supported Buffer channel to publish to." });
     return;
   }
-  if (!["facebook", "tiktok"].includes(service)) {
-    sendJson(res, 400, { error: "Choose a Facebook or TikTok channel." });
+  if (service !== "facebook") {
+    sendJson(res, 400, { error: "Choose a Facebook channel." });
     return;
   }
 

@@ -1,16 +1,23 @@
 import { useEffect, useState } from "react";
 import BufferReelCreator, { type ProjectSource } from "./BufferReelCreator";
+import {
+  createProjectRecord,
+  deleteProjectRecord,
+  listProjects,
+  updateProjectRecord,
+} from "./projectStorage";
+import type { ProjectRecord } from "./projectTypes";
+import { suggestClipLength } from "./youtube";
 
-interface ProjectRecord {
-  id: string;
-  name: string;
-  status: "in_progress" | "done";
-  updatedAt: number;
+interface AuthStatus {
+  configured: boolean;
+  authenticated: boolean;
+  email: string | null;
 }
 
 const PROJECTS_KEY = "still.video-projects.v1";
 
-function readProjects(): ProjectRecord[] {
+function readLegacyProjects(): { id: string; name: string; status: ProjectRecord["status"]; updatedAt: number }[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(PROJECTS_KEY) ?? "[]");
     if (!Array.isArray(value)) return [];
@@ -24,10 +31,6 @@ function readProjects(): ProjectRecord[] {
   }
 }
 
-function writeProjects(projects: ProjectRecord[]) {
-  localStorage.setItem(PROJECTS_KEY, JSON.stringify(projects));
-}
-
 function getLocation() {
   const url = new URL(window.location.href);
   return { id: url.searchParams.get("project"), fresh: url.searchParams.get("new") === "1" };
@@ -38,13 +41,106 @@ function PlayIcon() {
 }
 
 export default function App() {
-  const [projects, setProjects] = useState<ProjectRecord[]>(readProjects);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [location, setLocation] = useState(getLocation);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState("");
+  const [projectError, setProjectError] = useState("");
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [initialProjectSource, setInitialProjectSource] = useState<(ProjectSource & { projectId: string }) | null>(null);
 
   useEffect(() => {
-    const update = () => { setLocation(getLocation()); setProjects(readProjects()); };
+    let active = true;
+    void fetch("/api/auth/status")
+      .then(async (response) => {
+        const result: unknown = await response.json().catch(() => null);
+        if (!response.ok || typeof result !== "object" || result === null
+          || !("configured" in result) || typeof result.configured !== "boolean"
+          || !("authenticated" in result) || typeof result.authenticated !== "boolean"
+          || !("email" in result) || (result.email !== null && typeof result.email !== "string")) {
+          throw new Error("Could not check the sign-in status.");
+        }
+        return result as AuthStatus;
+      })
+      .then((result) => {
+        if (active) setAuth(result);
+      })
+      .catch((error: unknown) => {
+        if (active) setAuthError(error instanceof Error ? error.message : "Could not reach the sign-in service.");
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+
+    const url = new URL(window.location.href);
+    const googleAuth = url.searchParams.get("googleAuth");
+    if (googleAuth === "failed") setAuthError("Google sign-in or YouTube authorization failed. Check the authorized account and try again.");
+    if (googleAuth) {
+      url.searchParams.delete("googleAuth");
+      window.history.replaceState({}, "", url);
+    }
+
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!auth?.authenticated) {
+      setProjectsLoaded(false);
+      setProjects([]);
+      return;
+    }
+    let active = true;
+    setProjectsLoading(true);
+    setProjectError("");
+    void listProjects()
+      .then(async (cloudProjects) => {
+        const merged = [...cloudProjects];
+        if (active) setProjectsLoaded(true);
+        for (const legacy of readLegacyProjects()) {
+          if (merged.some((project) => project.fingerprint === legacy.id)) continue;
+          const project: ProjectRecord = {
+            id: crypto.randomUUID(),
+            fingerprint: legacy.id,
+            name: legacy.name,
+            status: legacy.status,
+            updatedAt: legacy.updatedAt,
+            sourceName: legacy.name,
+            sourceSize: 0,
+            duration: 0,
+            sourceWidth: 0,
+            sourceHeight: 0,
+            sectionLength: 90,
+            caption: legacy.name,
+            captionTouched: false,
+            hookWords: "",
+            scheduleAt: "",
+            youtubePrivacy: "private",
+            clips: {},
+            legacy: true,
+          };
+          try {
+            merged.unshift(await createProjectRecord(project));
+          } catch (error) {
+            if (active) setProjectError(error instanceof Error ? error.message : "Could not migrate an older project.");
+            break;
+          }
+        }
+        if (active) setProjects(merged.sort((a, b) => b.updatedAt - a.updatedAt));
+      })
+      .catch((error: unknown) => {
+        if (active) setProjectError(error instanceof Error ? error.message : "Could not load cloud projects.");
+      })
+      .finally(() => {
+        if (active) setProjectsLoading(false);
+      });
+    return () => { active = false; };
+  }, [auth?.authenticated]);
+
+  useEffect(() => {
+    const update = () => setLocation(getLocation());
     window.addEventListener("popstate", update);
     window.addEventListener("still-projects-updated", update);
     return () => {
@@ -71,36 +167,83 @@ export default function App() {
     setLocation({ id: null, fresh: true });
   }
 
-  function createProject(name: string, fingerprint: string, source: ProjectSource) {
-    const existing = projects.find((project) => project.id === fingerprint);
+  async function createProject(name: string, fingerprint: string, source: ProjectSource) {
+    if (!projectsLoaded) {
+      throw new Error(projectsLoading
+        ? "Wait for cloud projects to finish loading before starting a new project."
+        : "Cloud projects could not be loaded. Resolve the storage error before creating a project.");
+    }
+    const existing = projects.find((project) => project.fingerprint === fingerprint);
     if (existing) {
-      if (existing.status === "done") return { duplicate: true as const, project: existing };
+      if (existing.status === "done" && !existing.legacy) return { duplicate: true as const, project: existing };
       openProject(existing, source);
       return { duplicate: false as const, project: existing };
     }
-    const project = { id: fingerprint, name, status: "in_progress" as const, updatedAt: Date.now() };
-    const updated = [project, ...projects];
-    writeProjects(updated);
-    setProjects(updated);
-    openProject(project, source);
-    return { duplicate: false as const, project };
+    const project: ProjectRecord = {
+      id: crypto.randomUUID(),
+      fingerprint,
+      name,
+      status: "in_progress",
+      updatedAt: Date.now(),
+      sourceName: source.file.name,
+      sourceSize: source.file.size,
+      duration: source.duration,
+      sourceWidth: source.width,
+      sourceHeight: source.height,
+      sectionLength: suggestClipLength(source.duration),
+      caption: name,
+      captionTouched: false,
+      hookWords: "",
+      scheduleAt: "",
+      youtubePrivacy: "private",
+      clips: {},
+    };
+    const saved = await createProjectRecord(project);
+    setProjects((current) => [saved, ...current]);
+    openProject(saved, source);
+    return { duplicate: false as const, project: saved };
   }
 
-  function markDone(id: string) {
-    const updated = projects.map((project) => project.id === id ? { ...project, status: "done" as const, updatedAt: Date.now() } : project);
-    writeProjects(updated);
-    setProjects(updated);
+  async function markDone(id: string) {
+    const updated = await updateProjectRecord(id, { status: "done" });
+    setProjects((current) => current.map((project) => project.id === id ? updated : project));
   }
 
-  function deleteProject(project: ProjectRecord) {
+  async function deleteProject(project: ProjectRecord) {
     if (confirmDeleteId !== project.id) {
       setConfirmDeleteId(project.id);
       return;
     }
-    const updated = projects.filter((item) => item.id !== project.id);
-    writeProjects(updated);
-    setProjects(updated);
-    setConfirmDeleteId(null);
+    try {
+      await deleteProjectRecord(project.id);
+      setProjects((current) => current.filter((item) => item.id !== project.id));
+      setConfirmDeleteId(null);
+      if (location.id === project.id) {
+        window.history.pushState({}, "", "/");
+        setLocation({ id: null, fresh: false });
+      }
+      setProjectError("");
+    } catch (error) {
+      setProjectError(error instanceof Error ? error.message : "Could not delete the cloud project.");
+    }
+  }
+
+  function handleProjectUpdate(updated: ProjectRecord) {
+    setProjects((current) => current
+      .map((project) => project.id === updated.id ? updated : project)
+      .sort((a, b) => b.updatedAt - a.updatedAt));
+  }
+
+  async function signOut() {
+    setAuthError("");
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Could not sign out.");
+      setAuth((current) => current ? { ...current, authenticated: false, email: null } : current);
+      setProjects([]);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign out.");
+    }
   }
 
   const activeProject = projects.find((project) => project.id === location.id);
@@ -123,10 +266,30 @@ export default function App() {
             YTMP4
           </a>
           <span className="topbar-note">VIDEO STUDIO</span>
+          {auth?.authenticated && (
+            <button type="button" className="auth-signout" onClick={() => void signOut()}>
+              Sign out
+            </button>
+          )}
         </div>
       </header>
 
-      {activeProject && location.id ? (
+      {authLoading ? (
+        <section className="auth-card" aria-live="polite"><p>Checking sign-in…</p></section>
+      ) : !auth?.authenticated ? (
+        <section className="auth-card">
+          <p className="eyebrow">PRIVATE VIDEO STUDIO</p>
+          <h1>Sign in to continue</h1>
+          <p>This app is limited to the configured YouTube channel. Sign in with the Google account that manages that channel.</p>
+          {authError && <p className="auth-error" role="alert">{authError}</p>}
+          {auth?.configured ? (
+            <a className="auth-login" href="/api/auth/start">Continue with Google</a>
+          ) : (
+            <p className="auth-error" role="alert">Google sign-in isn't configured yet. Add the required server environment variables and OAuth callback URL.</p>
+          )}
+          <a className="auth-privacy-link" href="/privacy.html">Privacy policy</a>
+        </section>
+      ) : activeProject && location.id ? (
         <section className="project-detail">
           <div className="project-toolbar">
             <button className="project-back" onClick={() => { window.history.pushState({}, "", "/"); setLocation({ id: null, fresh: false }); setInitialProjectSource(null); }}>← Projects</button>
@@ -136,13 +299,18 @@ export default function App() {
             <div><p className="eyebrow">VIDEO PROJECT</p><h1>{activeProject.name}</h1></div>
             <span className={`project-status-pill${activeProject.status === "done" ? " is-done" : ""}`}><i />{activeProject.status === "done" ? "Complete" : "In progress"}</span>
           </div>
+          <p className="project-storage-note">Generated clips and project details are archived in the configured public R2 bucket. Anyone with a saved clip URL may be able to view it.</p>
+          {projectError && <p className="creator-message creator-message-error" role="alert">{projectError}</p>}
           <BufferReelCreator
             key={location.id}
+            ownerEmail={auth.email ?? ""}
             projectId={location.id}
-            projectDone={activeProject.status === "done"}
+            projectDone={activeProject.status === "done" && !activeProject.legacy}
+            savedProject={activeProject}
             initialSource={initialProjectSource?.projectId === location.id ? initialProjectSource : null}
             onCreateProject={createProject}
             onMarkDone={() => markDone(activeProject.id)}
+            onProjectUpdate={handleProjectUpdate}
           />
         </section>
       ) : (
@@ -153,15 +321,24 @@ export default function App() {
           </div>
           <BufferReelCreator
             key={location.fresh ? "new-project" : "project-home"}
+            ownerEmail={auth.email ?? ""}
             projectId={null}
             projectDone={false}
             onCreateProject={createProject}
             onMarkDone={() => {}}
+            onProjectUpdate={handleProjectUpdate}
           />
-          {projects.length > 0 && <section className="project-list" aria-label="Video projects"><div className="project-list-heading"><h2>Recent</h2><span>{projects.length}</span></div><div className="project-list-grid">{projects.map((project) => <article className="project-row" key={project.id}>
+          <p className="project-storage-note">Projects and generated clips are saved to the configured public R2 bucket. Anyone with a saved clip URL may be able to view it.</p>
+          {projectError && <p className="creator-message creator-message-error" role="alert">{projectError}</p>}
+          {projectsLoading && <p className="project-loading" role="status">Loading cloud projects…</p>}
+          {projects.length > 0 && <section className="project-list" aria-label="Video projects"><div className="project-list-heading"><h2>Recent</h2><span>{projects.length}</span></div><div className="project-list-grid">{projects.map((project) => {
+            const clips = Object.values(project.clips);
+            const facebookCount = clips.filter((clip) => clip.bufferDeliveries.length > 0).length;
+            const youtubeCount = clips.filter((clip) => clip.youtubeVideoId).length;
+            return <article className="project-row" key={project.id}>
             <button className="project-open" onClick={() => openProject(project)}>
               <span className="project-card-icon"><PlayIcon /></span>
-              <span className="project-card-copy"><strong>{project.name}</strong><small>{new Date(project.updatedAt).toLocaleDateString()}</small></span>
+              <span className="project-card-copy"><strong>{project.name}</strong><small>{new Date(project.updatedAt).toLocaleDateString()} · {clips.length} archived {clips.length === 1 ? "clip" : "clips"}</small><small className="project-platform-summary">Facebook {facebookCount}/{clips.length} · YouTube {youtubeCount}/{clips.length}</small></span>
               <span className={`project-status-pill${project.status === "done" ? " is-done" : ""}`}><i />{project.status === "done" ? "Done" : "In progress"}</span>
             </button>
             <div className="project-row-actions">
@@ -170,9 +347,11 @@ export default function App() {
               </button>
               {confirmDeleteId === project.id && <button className="project-cancel-delete" onClick={() => setConfirmDeleteId(null)}>Cancel</button>}
             </div>
-          </article>)}</div></section>}
+          </article>;
+          })}</div></section>}
         </section>
       )}
+      {authError && auth?.authenticated && <div className="creator-message creator-message-error auth-notice" role="alert">{authError}</div>}
 
     </main>
   );

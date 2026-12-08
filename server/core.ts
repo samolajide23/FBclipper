@@ -1,12 +1,17 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  DeleteObjectsCommand,
+  GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
+  NoSuchKey,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import dotenv from "dotenv";
+import type { ProjectRecord } from "../src/projectTypes.js";
 
 dotenv.config({ path: ".env.local" });
 
@@ -37,6 +42,7 @@ const missingMediaVars = [
 
 export const mediaConfigured = missingMediaVars.length === 0;
 export const MEDIA_CONFIG_ERROR = `Clip hosting is not configured. Add ${missingMediaVars.join(", ")} to the environment.`;
+const youtubeTokenBucketName = process.env.YOUTUBE_TOKEN_BUCKET_NAME || r2BucketName;
 
 const r2Client = new S3Client({
   region: "auto",
@@ -127,6 +133,122 @@ export async function presignClipUpload(): Promise<{
   return { key, uploadUrl, publicUrl: `${r2PublicBaseUrl}/${key}` };
 }
 
+const PROJECT_ID_PATTERN = /^[a-f0-9-]{36}$/i;
+
+export function isProjectId(value: string): boolean {
+  return PROJECT_ID_PATTERN.test(value);
+}
+
+function projectPrefix(projectId: string): string {
+  if (!isProjectId(projectId)) throw new Error("The project ID is invalid.");
+  return `projects/${projectId}/`;
+}
+
+export function projectClipKey(projectId: string, index: number): string {
+  if (!Number.isSafeInteger(index) || index < 1 || index > 1000) {
+    throw new Error("The clip number is invalid.");
+  }
+  return `${projectPrefix(projectId)}clips/${index}-${randomBytes(8).toString("hex")}.mp4`;
+}
+
+export function isProjectClipKey(value: string, projectId: string, index: number): boolean {
+  if (!isProjectId(projectId) || !Number.isSafeInteger(index) || index < 1 || index > 1000) return false;
+  return new RegExp(`^projects/${projectId}/clips/${index}-[a-f0-9]{16}\\.mp4$`, "i").test(value);
+}
+
+function projectManifestKey(projectId: string): string {
+  return `${projectPrefix(projectId)}manifest.json`;
+}
+
+export async function listProjectManifests(): Promise<ProjectRecord[]> {
+  if (!mediaConfigured) throw new Error(MEDIA_CONFIG_ERROR);
+  const projects: ProjectRecord[] = [];
+  let continuationToken: string | undefined;
+  do {
+    const page = await r2Client.send(new ListObjectsV2Command({
+      Bucket: r2BucketName,
+      Prefix: "projects/",
+      ContinuationToken: continuationToken,
+    }));
+    for (const object of page.Contents ?? []) {
+      if (!object.Key?.match(/^projects\/[a-f0-9-]{36}\/manifest\.json$/i)) continue;
+      const projectId = object.Key.split("/")[1];
+      if (!projectId) continue;
+      const project = await readProjectManifest(projectId);
+      if (project) {
+        if (project.id !== projectId) throw new Error("The project manifest ID does not match its storage path.");
+        projects.push(project);
+      }
+    }
+    continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return projects.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function readProjectManifest(projectId: string): Promise<ProjectRecord | null> {
+  if (!mediaConfigured) throw new Error(MEDIA_CONFIG_ERROR);
+  try {
+    const result = await r2Client.send(new GetObjectCommand({
+      Bucket: r2BucketName,
+      Key: projectManifestKey(projectId),
+    }));
+    if (!result.Body) throw new Error("The saved project manifest is empty.");
+    return JSON.parse(await result.Body.transformToString()) as ProjectRecord;
+  } catch (error) {
+    if (error instanceof NoSuchKey) return null;
+    throw error;
+  }
+}
+
+export async function writeProjectManifest(project: ProjectRecord): Promise<void> {
+  if (!mediaConfigured) throw new Error(MEDIA_CONFIG_ERROR);
+  await r2Client.send(new PutObjectCommand({
+    Bucket: r2BucketName,
+    Key: projectManifestKey(project.id),
+    Body: JSON.stringify(project),
+    ContentType: "application/json",
+    CacheControl: "no-store",
+  }));
+}
+
+export async function deleteProjectObjects(projectId: string): Promise<void> {
+  if (!mediaConfigured) throw new Error(MEDIA_CONFIG_ERROR);
+  const prefix = projectPrefix(projectId);
+  let continuationToken: string | undefined;
+  do {
+    const page = await r2Client.send(new ListObjectsV2Command({
+      Bucket: r2BucketName,
+      Prefix: prefix,
+      ContinuationToken: continuationToken,
+    }));
+    const objects = (page.Contents ?? [])
+      .filter((object): object is typeof object & { Key: string } => Boolean(object.Key))
+      .map(({ Key }) => ({ Key }));
+    for (let offset = 0; offset < objects.length; offset += 1000) {
+      const deleted = await r2Client.send(new DeleteObjectsCommand({
+        Bucket: r2BucketName,
+        Delete: { Objects: objects.slice(offset, offset + 1000), Quiet: true },
+      }));
+      if (deleted.Errors?.length) throw new Error("R2 could not delete every project object.");
+    }
+    continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (continuationToken);
+}
+
+export async function presignProjectClipUpload(
+  projectId: string,
+  index: number,
+): Promise<{ key: string; uploadUrl: string; publicUrl: string }> {
+  if (!mediaConfigured) throw new Error(MEDIA_CONFIG_ERROR);
+  const key = projectClipKey(projectId, index);
+  const uploadUrl = await getSignedUrl(
+    r2Client,
+    new PutObjectCommand({ Bucket: r2BucketName, Key: key, ContentType: "video/mp4" }),
+    { expiresIn: 900 },
+  );
+  return { key, uploadUrl, publicUrl: clipPublicUrl(key) };
+}
+
 export function isClipKey(value: string): boolean {
   return CLIP_KEY_PATTERN.test(value);
 }
@@ -142,6 +264,39 @@ export async function clipExists(key: string): Promise<boolean> {
 
 export function clipPublicUrl(key: string): string {
   return `${r2PublicBaseUrl}/${key}`;
+}
+
+export const youtubeTokenStorageConfigured = Boolean(
+  youtubeTokenBucketName && r2AccountId && r2AccessKeyId && r2SecretAccessKey,
+);
+
+export async function saveYoutubeTokenCiphertext(ciphertext: Uint8Array): Promise<void> {
+  if (!youtubeTokenStorageConfigured) {
+    throw new Error("YouTube token storage is not configured.");
+  }
+  await r2Client.send(new PutObjectCommand({
+    Bucket: youtubeTokenBucketName,
+    Key: "oauth/refresh-token.enc",
+    Body: ciphertext,
+    ContentType: "application/octet-stream",
+    CacheControl: "no-store",
+  }));
+}
+
+export async function readYoutubeTokenCiphertext(): Promise<Uint8Array | null> {
+  if (!youtubeTokenStorageConfigured) {
+    throw new Error("YouTube token storage is not configured.");
+  }
+  try {
+    const result = await r2Client.send(new GetObjectCommand({
+      Bucket: youtubeTokenBucketName,
+      Key: "oauth/refresh-token.enc",
+    }));
+    return result.Body ? await result.Body.transformToByteArray() : null;
+  } catch (error) {
+    if (error instanceof NoSuchKey) return null;
+    throw error;
+  }
 }
 
 /* ─── Buffer (GraphQL) ─── */

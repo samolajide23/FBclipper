@@ -1,12 +1,20 @@
 import { createServer } from "node:http";
 import dotenv from "dotenv";
 import {
+  handleAuthCallback,
+  handleAuthLogout,
+  handleAuthStart,
+  handleAuthStatus,
   handleHealth,
   handlePresign,
+  handleProject,
+  handleProjectClipUpload,
+  handleProjects,
   handlePublish,
   handleStatus,
   handleYouTubeJob,
   handleYouTubeStart,
+  handleYoutubeUploadSession,
 } from "./handlers.js";
 import { sendJson } from "./core.js";
 import { cleanupFastCutSources, handleFastCut, handleFastCutSource } from "./fastCut.js";
@@ -25,18 +33,46 @@ const server = createServer((req, res) => {
     });
   };
 
+  if (/^\/api\/projects\/[a-f0-9-]{36}\/clips\/\d+\/upload-url$/i.test(url.pathname)) {
+    run(handleProjectClipUpload);
+    return;
+  }
+  if (/^\/api\/projects\/[a-f0-9-]{36}$/i.test(url.pathname)) {
+    run(handleProject);
+    return;
+  }
+
   switch (route) {
     case "GET /api/health":
       run(handleHealth);
       return;
+    case "GET /api/auth/status":
+      run(handleAuthStatus);
+      return;
+    case "GET /api/auth/start":
+      run(handleAuthStart);
+      return;
+    case "GET /api/auth/callback":
+      run(handleAuthCallback);
+      return;
+    case "POST /api/auth/logout":
+      run(handleAuthLogout);
+      return;
     case "GET /api/status":
       run(handleStatus);
+      return;
+    case "GET /api/projects":
+    case "POST /api/projects":
+      run(handleProjects);
       return;
     case "POST /api/presign":
       run(handlePresign);
       return;
     case "POST /api/publish":
       run(handlePublish);
+      return;
+    case "POST /api/youtube-upload-session":
+      run(handleYoutubeUploadSession);
       return;
     case "POST /api/youtube":
       run(handleYouTubeStart);

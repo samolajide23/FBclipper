@@ -18,6 +18,17 @@ import {
   CLIP_SCHEDULE_START_DELAY_MS,
   createSameDayClipSchedule,
 } from "./schedule";
+import {
+  createYoutubeUploadMetadata,
+  uploadYoutubeBlob,
+  type YoutubePrivacy,
+} from "./youtubeUpload";
+import {
+  getProjectClipBlob,
+  saveProjectClip,
+  updateProjectRecord,
+} from "./projectStorage";
+import type { ProjectClipRecord, ProjectMetadataUpdate, ProjectRecord } from "./projectTypes";
 
 /* ─── Types ─── */
 
@@ -60,24 +71,30 @@ interface BusyState {
 interface SendState {
   position: number;
   total: number;
+  progress?: number;
 }
 
 interface ProjectOutcome {
   duplicate: boolean;
-  project: { id: string; name: string; status: "in_progress" | "done"; updatedAt: number };
+  project: ProjectRecord;
 }
 
 export interface ProjectSource {
   file: File;
   duration: number;
+  width: number;
+  height: number;
 }
 
 interface BufferReelCreatorProps {
+  ownerEmail: string;
   projectId: string | null;
   projectDone: boolean;
+  savedProject?: ProjectRecord | null;
   initialSource?: ProjectSource | null;
-  onCreateProject: (name: string, fingerprint: string, source: ProjectSource) => ProjectOutcome;
-  onMarkDone: () => void;
+  onCreateProject: (name: string, fingerprint: string, source: ProjectSource) => Promise<ProjectOutcome>;
+  onMarkDone: () => void | Promise<void>;
+  onProjectUpdate: (project: ProjectRecord) => void;
 }
 
 /* ─── Helpers ─── */
@@ -162,21 +179,43 @@ function minuteLabel(seconds: number): string {
 
 /* ─── Component ─── */
 
-export default function BufferReelCreator({ projectId, projectDone, initialSource, onCreateProject, onMarkDone }: BufferReelCreatorProps) {
+export default function BufferReelCreator({
+  ownerEmail,
+  projectId,
+  projectDone,
+  savedProject = null,
+  initialSource,
+  onCreateProject,
+  onMarkDone,
+  onProjectUpdate,
+}: BufferReelCreatorProps) {
   const [file, setFile] = useState<File | null>(() => initialSource?.file ?? null);
-  const [duration, setDuration] = useState(() => initialSource?.duration ?? 0);
-  const [sourceDimensions, setSourceDimensions] = useState<{ width: number; height: number } | null>(null);
+  const [duration, setDuration] = useState(() => initialSource?.duration ?? savedProject?.duration ?? 0);
+  const [sourceDimensions, setSourceDimensions] = useState<{ width: number; height: number } | null>(
+    () => initialSource ? { width: initialSource.width, height: initialSource.height }
+      : savedProject && savedProject.sourceWidth > 0 && savedProject.sourceHeight > 0
+        ? { width: savedProject.sourceWidth, height: savedProject.sourceHeight } : null,
+  );
   const [clips, setClips] = useState<Record<number, Blob>>({});
+  const [savedClips, setSavedClips] = useState<Record<number, ProjectClipRecord>>(() => savedProject?.clips ?? {});
   const [clipUrls, setClipUrls] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState<BusyState | null>(null);
   const [cuttingAll, setCuttingAll] = useState(false);
-  const [sent, setSent] = useState<number[]>([]);
+  const [sent, setSent] = useState<number[]>(() => Object.entries(savedProject?.clips ?? {})
+    .filter(([, clip]) => clip.bufferDeliveries.length > 0).map(([index]) => Number(index)));
+  const [youtubeSent, setYoutubeSent] = useState<Record<number, string>>(() => Object.fromEntries(
+    Object.entries(savedProject?.clips ?? {}).flatMap(([index, clip]) =>
+      clip.youtubeVideoId ? [[Number(index), clip.youtubeVideoId]] : []),
+  ));
   const [sending, setSending] = useState<SendState | null>(null);
 
-  const [caption, setCaption] = useState("");
-  const [captionTouched, setCaptionTouched] = useState(false);
-  const [hookWords, setHookWords] = useState("");
-  const [scheduleAt, setScheduleAt] = useState("");
+  const [caption, setCaption] = useState(savedProject?.caption ?? "");
+  const [captionTouched, setCaptionTouched] = useState(savedProject?.captionTouched ?? false);
+  const [hookWords, setHookWords] = useState(savedProject?.hookWords ?? "");
+  const [scheduleAt, setScheduleAt] = useState(savedProject?.scheduleAt ?? "");
+  const [youtubePrivacy, setYoutubePrivacy] = useState<YoutubePrivacy>(savedProject?.youtubePrivacy ?? "private");
+  const [sectionLength, setSectionLength] = useState(savedProject?.sectionLength ?? 90);
+  const [activePublisher, setActivePublisher] = useState<"facebook" | "youtube">("facebook");
 
   const [buffer, setBuffer] = useState<BufferStatus | null>(null);
   const [encoderSupport, setEncoderSupport] = useState<{ hardware: boolean; software: boolean } | null>(null);
@@ -189,6 +228,43 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   const titlePreviewRef = useRef<HTMLCanvasElement | null>(null);
   const fastCutSourceRef = useRef<{ file: File; sourceId: string } | null>(null);
   const videoMetadataRef = useRef<{ file: File; width: number; height: number } | null>(null);
+  const projectRef = useRef<ProjectRecord | null>(savedProject);
+  const projectSaveQueue = useRef<Promise<void>>(Promise.resolve());
+  const metadataSnapshot = useRef(JSON.stringify({
+    sectionLength: savedProject?.sectionLength,
+    caption: savedProject?.caption,
+    captionTouched: savedProject?.captionTouched,
+    hookWords: savedProject?.hookWords,
+    scheduleAt: savedProject?.scheduleAt,
+    youtubePrivacy: savedProject?.youtubePrivacy,
+  }));
+
+  useEffect(() => {
+    projectRef.current = savedProject;
+  }, [savedProject]);
+
+  async function persistProject(update: ProjectMetadataUpdate | { clip: { index: number; asset: ProjectClipRecord } }) {
+    if (!projectId) throw new Error("Save this project before updating it.");
+    const save = projectSaveQueue.current.then(() => updateProjectRecord(projectId, update));
+    projectSaveQueue.current = save.then(() => {}, () => {});
+    const updated = await save;
+    projectRef.current = updated;
+    setSavedClips(updated.clips);
+    onProjectUpdate(updated);
+    return updated;
+  }
+
+  async function persistClip(index: number, patch: Partial<ProjectClipRecord>) {
+    const existing = projectRef.current?.clips[index] ?? {
+      key: "",
+      publicUrl: "",
+      start: 0,
+      end: 0,
+      bufferDeliveries: [],
+    };
+    const updated = await persistProject({ clip: { index, asset: { ...existing, ...patch } } });
+    return updated.clips[index];
+  }
 
   useEffect(() => {
     const processor = new ReelClipProcessor();
@@ -270,7 +346,6 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     setCaption(suggestedCaption);
   }, [captionTouched, suggestedCaption]);
 
-  const [sectionLength, setSectionLength] = useState(90);
   const sectionList = createVideoSections(duration, sectionLength);
 
   useEffect(() => {
@@ -287,28 +362,47 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
 
   // A new video picks a target that creates equal parts near five minutes.
   useEffect(() => {
-    if (duration > 0) setSectionLength(suggestClipLength(duration));
-  }, [duration]);
+    if (!savedProject && duration > 0) setSectionLength(suggestClipLength(duration));
+  }, [duration, savedProject]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const update: ProjectMetadataUpdate = {
+      sectionLength,
+      caption,
+      captionTouched,
+      hookWords,
+      scheduleAt,
+      youtubePrivacy,
+    };
+    const serialized = JSON.stringify(update);
+    if (serialized === metadataSnapshot.current) return;
+    const timeout = window.setTimeout(() => {
+      metadataSnapshot.current = serialized;
+      void persistProject(update).catch((caught: unknown) => {
+        setProjectError(caught instanceof Error ? caught.message : "Could not save project settings.");
+      });
+    }, 500);
+    return () => window.clearTimeout(timeout);
+  }, [projectId, sectionLength, caption, captionTouched, hookWords, scheduleAt, youtubePrivacy]);
 
   const lengthOptions = CLIP_LENGTH_OPTIONS.includes(sectionLength)
     ? CLIP_LENGTH_OPTIONS
     : [sectionLength, ...CLIP_LENGTH_OPTIONS].sort((a, b) => a - b);
-  const readySections = sectionList.filter((section) => clips[section.index]);
+  const readySections = sectionList.filter((section) => clips[section.index] || savedClips[section.index]);
   const allCut = sectionList.length > 0 && readySections.length === sectionList.length;
   const activeClipProgress = busy?.progress ?? -1;
   const cutProgress = sectionList.length > 0
     ? Math.round(((readySections.length + (cuttingAll && activeClipProgress >= 0 ? activeClipProgress / 100 : 0)) / sectionList.length) * 100)
     : 0;
-  const channels = buffer?.channels.filter((item) => ["facebook", "tiktok"].includes(item.service)) ?? [];
-  const platformGroups = ["facebook", "tiktok"].map((service) => ({
+  const channels = buffer?.channels.filter((item) => item.service === "facebook") ?? [];
+  const platformGroups = ["facebook"].map((service) => ({
     service,
     channels: channels.filter((item) => item.service === service),
   })).filter((group) => group.channels.length > 0);
-  const serviceLabel = (service: string) => ({ facebook: "Facebook Reels portrait", tiktok: "TikTok portrait" }[service] ?? service);
+  const serviceLabel = (service: string) => ({ facebook: "Facebook Reels portrait" }[service] ?? service);
   const clipSeconds = sectionList[0] ? sectionList[0].end - sectionList[0].start : 0;
-  const platformEligible = (service: string) => service === "tiktok"
-    ? clipSeconds <= 600
-    : service === "facebook" ? clipSeconds <= 14400 : false;
+  const platformEligible = (service: string) => service === "facebook" && clipSeconds <= 14400;
   const locked = Boolean(busy) || cuttingAll || Boolean(sending);
   const queueButtonLabel = scheduleAt
     ? `Schedule from ${new Intl.DateTimeFormat(undefined, {
@@ -317,29 +411,24 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     }).format(new Date(scheduleAt))}`
     : "Schedule now";
 
-  function resetAll() {
-    setClips({});
-    setSent([]);
-    setCaptionTouched(false);
-    setError("");
-    setNotice("");
-  }
-
   function clipText(index: number): string {
     const base = caption.trim();
     return base ? `${base} — Part ${index}` : `Part ${index}`;
   }
 
-  async function handleFile(next: File | undefined) {
-    fastCutSourceRef.current = null;
-    resetAll();
-    setProjectError("");
-    setFile(null);
-    setDuration(0);
-    setSourceDimensions(null);
-    videoMetadataRef.current = null;
+  async function getClipBlob(index: number): Promise<Blob> {
+    const localClip = clips[index];
+    if (localClip) return localClip;
+    const archivedClip = projectRef.current?.clips[index] ?? savedClips[index];
+    if (!archivedClip) throw new Error(`Clip ${index} has not been saved.`);
+    return getProjectClipBlob(archivedClip);
+  }
 
+  async function handleFile(next: File | undefined) {
     if (!next) return;
+    fastCutSourceRef.current = null;
+    setProjectError("");
+    setError("");
     if (!next.type.startsWith("video/")) {
       setError("Choose a video file.");
       return;
@@ -353,7 +442,13 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       const metadata = await readVideoMetadata(next);
       const identity = await fingerprintVideo(next);
       if (!projectId) {
-        const result = onCreateProject(titleFromFile(next.name), identity, { file: next, duration: metadata.duration });
+        const source = {
+          file: next,
+          duration: metadata.duration,
+          width: metadata.width,
+          height: metadata.height,
+        };
+        const result = await onCreateProject(titleFromFile(next.name), identity, source);
         if (result.duplicate) {
           setProjectError(`This video is already done: “${result.project.name}”. Choose a different video to start another project.`);
           return;
@@ -364,7 +459,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
         videoMetadataRef.current = { file: next, width: metadata.width, height: metadata.height };
         return;
       }
-      if (identity !== projectId) {
+      if (identity !== savedProject?.fingerprint) {
         setProjectError("This video doesn't match the open project. Open a new project for this video.");
         return;
       }
@@ -372,9 +467,30 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       setDuration(metadata.duration);
       setSourceDimensions({ width: metadata.width, height: metadata.height });
       videoMetadataRef.current = { file: next, width: metadata.width, height: metadata.height };
-    } catch {
-      setError("That file couldn't be read as a video.");
+      if (savedProject?.legacy) {
+        const nextSectionLength = suggestClipLength(metadata.duration);
+        setSectionLength(nextSectionLength);
+        await persistProject({
+          sourceName: next.name,
+          sourceSize: next.size,
+          duration: metadata.duration,
+          sourceWidth: metadata.width,
+          sourceHeight: metadata.height,
+          sectionLength: nextSectionLength,
+          status: "in_progress",
+          legacy: false,
+        });
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "That file couldn't be read as a video.");
     }
+  }
+
+  async function saveCutClip(section: VideoSection, blob: Blob) {
+    if (!projectId) throw new Error("Save this project before archiving clips.");
+    const asset = await saveProjectClip(projectId, section.index, blob, section);
+    await persistProject({ clip: { index: section.index, asset } });
+    setClips((current) => ({ ...current, [section.index]: blob }));
   }
 
   async function cutClip(section: VideoSection): Promise<void> {
@@ -393,6 +509,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     const partLabel = `PART ${section.index}/${sectionList.length}`;
     const localFastCut = window.location.hostname === "localhost"
       || window.location.hostname === "127.0.0.1";
+    let localClip: Blob | null = null;
     if (localFastCut) {
       try {
         const titleOverlayPng = await createTitleOverlayPngDataUrl(
@@ -433,14 +550,17 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
           }),
         });
         if (!response.ok) throw new Error("Local FFmpeg couldn't create the clip.");
-        const localClip = await response.blob();
+        localClip = await response.blob();
         if (localClip.size === 0) throw new Error("The local encoder returned an empty clip.");
-        setClips((current) => ({ ...current, [section.index]: localClip }));
-        return;
       } catch {
         // Keep the browser path as a fallback if local FFmpeg isn't available.
+        localClip = null;
         fastCutSourceRef.current = null;
       }
+    }
+    if (localClip) {
+      await saveCutClip(section, localClip);
+      return;
     }
 
     setBusy({ index: section.index, label: "Preparing vertical clip", progress: 0 });
@@ -451,13 +571,13 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       height: videoMetadata.height,
     }, hookWords);
     setLastEncoderInfo(processor.lastEncodingInfo);
-    setClips((current) => ({ ...current, [section.index]: vertical }));
+    await saveCutClip(section, vertical);
   }
 
   async function handleCutAll() {
     if (cuttingAll || locked || sectionList.length === 0) return;
 
-    const pending = sectionList.filter((section) => !clips[section.index]);
+    const pending = sectionList.filter((section) => !clips[section.index] && !savedClips[section.index]);
     if (pending.length === 0) return;
 
     setError("");
@@ -480,7 +600,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
   async function handleCutOne(section: VideoSection, recut = false) {
     if (locked) return;
 
-    if (clips[section.index] && !recut) {
+    if ((clips[section.index] || savedClips[section.index]) && !recut) {
       return;
     }
 
@@ -501,11 +621,14 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
     const submitter = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     const saveToDraft = submitter?.value === "draft";
     if (channels.length === 0) {
-      setError("Connect a Facebook or TikTok channel in Buffer first.");
+      setError("Connect a Facebook channel in Buffer first.");
       return;
     }
 
-    const pending = readySections.filter((section) => !sent.includes(section.index));
+    const pending = readySections.filter((section) => {
+      const deliveries = projectRef.current?.clips[section.index]?.bufferDeliveries ?? [];
+      return channels.some((channel) => !deliveries.some((delivery) => delivery.channelId === channel.id));
+    });
     if (pending.length === 0) {
       setNotice("Those clips have already been sent to Buffer.");
       return;
@@ -542,12 +665,19 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
 
     setError("");
     setNotice("");
-    setSending({ position: 0, total: pending.length * channels.length });
+    const pendingDeliveries = pending.reduce((total, section) => {
+      const deliveries = projectRef.current?.clips[section.index]?.bufferDeliveries ?? [];
+      return total + channels.filter((channel) =>
+        !deliveries.some((delivery) => delivery.channelId === channel.id),
+      ).length;
+    }, 0);
+    setSending({ position: 0, total: pendingDeliveries });
 
     try {
       let position = 0;
       const uploadedKeys = new Map<number, string>();
       for (const section of pending) {
+        const clipBlob = await getClipBlob(section.index);
         const presign = await readJson<{ key: string; uploadUrl: string }>(
           await fetch("/api/presign", { method: "POST" }),
         );
@@ -556,7 +686,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
           upload = await fetch(presign.uploadUrl, {
             method: "PUT",
             headers: { "Content-Type": "video/mp4" },
-            body: clips[section.index],
+            body: clipBlob,
           });
         } catch {
           throw new Error("The browser couldn't upload the clip. Check the R2 bucket's CORS settings.");
@@ -585,8 +715,10 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
         const key = uploadedKeys.get(section.index);
         if (!key) throw new Error("The clip upload didn't return a valid reference.");
         for (const channel of channels) {
+          const currentDeliveries = projectRef.current?.clips[section.index]?.bufferDeliveries ?? [];
+          if (currentDeliveries.some((delivery) => delivery.channelId === channel.id)) continue;
           position += 1;
-          setSending({ position, total: pending.length * channels.length });
+          setSending({ position, total: pendingDeliveries });
           const body: Record<string, string> = {
             key,
             channelId: channel.id,
@@ -602,16 +734,28 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
             if (!when) throw new Error("A clip schedule could not be calculated.");
             body.scheduleAt = when.toISOString();
           }
-          await readJson<{ success?: boolean }>(
+          const published = await readJson<{ success?: boolean; postId?: string | null; scheduledFor?: string | null }>(
             await fetch("/api/publish", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(body),
             }),
           );
+          if (!published.success) throw new Error(`Buffer did not confirm clip ${section.index}.`);
+          const delivery = {
+            channelId: channel.id,
+            channelName: channel.displayName || channel.name,
+            postId: published.postId ?? null,
+            status: saveToDraft ? "draft" as const : body.scheduleAt ? "scheduled" as const : "queued" as const,
+            createdAt: Date.now(),
+          };
+          const updatedClip = await persistClip(section.index, {
+            bufferDeliveries: [...currentDeliveries, delivery],
+          });
+          if (channels.every((item) => updatedClip.bufferDeliveries.some((saved) => saved.channelId === item.id))) {
+            setSent((current) => current.includes(section.index) ? current : [...current, section.index]);
+          }
         }
-
-        setSent((current) => [...current, section.index]);
       }
 
       setNotice(
@@ -619,9 +763,88 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
           ? `${pending.length} clips saved as drafts across ${channels.length} Buffer channels.`
           : `${pending.length} clips scheduled across ${channels.length} Buffer channels, starting ${firstAt?.toLocaleString()} at ${CLIP_SCHEDULE_INTERVAL_MS / 60_000}-minute intervals.`,
       );
-      if (saveToDraft) onMarkDone();
+      if (saveToDraft) {
+        await projectSaveQueue.current;
+        await onMarkDone();
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not send the clips to Buffer.");
+    } finally {
+      setSending(null);
+    }
+  }
+
+  async function handleSendYoutubeAll() {
+    if (locked) return;
+    const pending = readySections.filter((section) =>
+      !youtubeSent[section.index] && !projectRef.current?.clips[section.index]?.youtubeVideoId,
+    );
+    if (pending.length === 0) {
+      setNotice("Those clips have already been uploaded to YouTube.");
+      return;
+    }
+
+    let scheduledTimes: Date[] | null = null;
+    if (scheduleAt) {
+      const start = new Date(scheduleAt);
+      if (Number.isNaN(start.getTime()) || start.getTime() < Date.now() + 5 * 60_000) {
+        setError("Choose a YouTube publish time at least five minutes from now.");
+        return;
+      }
+      try {
+        scheduledTimes = createSameDayClipSchedule(start, pending.length);
+      } catch {
+        setError("All pending YouTube clips must fit on the selected day at two-minute intervals.");
+        return;
+      }
+    }
+
+    setError("");
+    setNotice("");
+    setSending({ position: 0, total: pending.length });
+    try {
+      for (const [pendingIndex, section] of pending.entries()) {
+        const publishAt = scheduledTimes?.[pendingIndex]?.toISOString();
+        if (scheduledTimes && !publishAt) throw new Error("A YouTube publish time could not be calculated.");
+        const clipBlob = await getClipBlob(section.index);
+        const metadata = createYoutubeUploadMetadata(
+          clipText(section.index),
+          caption.trim(),
+          youtubePrivacy,
+          publishAt,
+        );
+        const uploadSession = await readJson<{ uploadUrl?: string; accessToken?: string }>(
+          await fetch("/api/youtube-upload-session", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: metadata.snippet.title,
+              description: metadata.snippet.description,
+              privacyStatus: youtubePrivacy,
+              publishAt: metadata.status.publishAt ?? "",
+              fileSize: clipBlob.size,
+            }),
+          }),
+        );
+        if (!uploadSession.uploadUrl || !uploadSession.accessToken) {
+          throw new Error("YouTube didn't return a valid upload session.");
+        }
+
+        const uploaded = await uploadYoutubeBlob(
+          uploadSession.uploadUrl,
+          uploadSession.accessToken,
+          clipBlob,
+          (progress) => setSending({ position: pendingIndex + 1, total: pending.length, progress }),
+        );
+        setYoutubeSent((current) => ({ ...current, [section.index]: uploaded.id }));
+        await persistClip(section.index, { youtubeVideoId: uploaded.id });
+      }
+
+      setNotice(scheduledTimes
+        ? `${pending.length} clips uploaded and scheduled directly with YouTube.`
+        : `${pending.length} clips uploaded directly to YouTube as ${youtubePrivacy}.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not upload the clips to YouTube.");
     } finally {
       setSending(null);
     }
@@ -632,14 +855,25 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
       {projectError && <div className="creator-message creator-message-error" role="alert">{projectError}</div>}
       {!projectDone && <label className="file-picker reel-form" style={projectId && file ? { display: "none" } : undefined}>
         <span className="file-picker-icon" aria-hidden="true">＋</span>
-        <span><strong>{file ? file.name : "Choose a video"}</strong><small>{file ? `${formatTimestamp(duration)} · ${(file.size / 1048576).toFixed(1)} MB` : "MP4, MOV or WebM · up to 500 MB"}</small></span>
+        <span><strong>{file ? file.name : savedProject?.sourceName || "Choose a video"}</strong><small>{file ? `${formatTimestamp(duration)} · ${(file.size / 1048576).toFixed(1)} MB` : savedProject?.duration ? "Choose the original source to create or re-cut clips" : "MP4, MOV or WebM · up to 500 MB"}</small></span>
         <input type="file" accept="video/*" onChange={(event) => void handleFile(event.target.files?.[0])} />
       </label>}
 
-      {!projectDone && sectionList.length > 0 && (
+      {projectId && sectionList.length === 0 && (
+        <div className="creator-message">
+          {savedProject?.legacy
+            ? "This older project only saved its name and status; its clips were never archived and cannot be restored. Choose the original source video to rebuild it."
+            : "This project has no archived clips yet. Choose its original source video to create clips."}
+        </div>
+      )}
+
+      {sectionList.length > 0 && (
         <section className="reel-source" aria-label="Clips">
-                <div className="reel-source-head">
-              <div><h2>Clips <span className="reel-ready-count">{readySections.length}/{sectionList.length} ready</span></h2><p>{formatTimestamp(duration)} · {(file!.size / 1048576).toFixed(1)} MB · portrait, full frame with black bars</p></div>
+          <div className="reel-source-head">
+            <div>
+              <h2>Clips <span className="reel-ready-count">{readySections.length}/{sectionList.length} ready</span></h2>
+              <p>{formatTimestamp(duration)} · {file ? `${(file.size / 1048576).toFixed(1)} MB source` : `${Object.keys(savedClips).length} archived · choose source to re-cut`} · portrait, full frame with black bars</p>
+            </div>
             {encoderSupport && (
               <div className={`encoder-status${encoderSupport.hardware ? " encoder-status-hw" : encoderSupport.software ? " encoder-status-sw" : " encoder-status-none"}`} title={
                 encoderSupport.hardware
@@ -672,7 +906,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
                   value={sectionLength}
                   onChange={(event) => setSectionLength(Number(event.target.value))}
                   aria-label="Clip duration"
-                  disabled={locked}
+                  disabled={locked || projectDone || Object.keys(savedClips).length > 0}
                 >
                   {lengthOptions.map((option) => (
                     <option key={option} value={option}>
@@ -693,6 +927,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
                 placeholder="Add a caption"
                 maxLength={200}
                 value={caption}
+                disabled={projectDone}
                 aria-describedby="reel-caption-help"
                 onChange={(event) => {
                   setCaption(event.target.value);
@@ -707,6 +942,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
                 placeholder="e.g. suddenly, important"
                 maxLength={200}
                 value={hookWords}
+                disabled={projectDone}
                 aria-describedby="reel-hook-words-help"
                 onChange={(event) => setHookWords(event.target.value)}
               />
@@ -730,7 +966,7 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
               type="button"
               className="reel-button-ghost"
               onClick={() => void handleCutAll()}
-              disabled={locked || allCut}
+              disabled={locked || projectDone || !file || allCut}
             >
               {cuttingAll ? `Cutting ${readySections.length + 1}/${sectionList.length}` : allCut ? "All cut" : "Cut all"}
             </button>
@@ -759,9 +995,14 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
 
           <div className="reel-clips">
             {sectionList.map((section) => {
-              const ready = Boolean(clips[section.index]);
+              const archivedClip = savedClips[section.index];
+              const ready = Boolean(clips[section.index] || archivedClip);
               const working = busy?.index === section.index;
-              const done = sent.includes(section.index);
+              const inBuffer = sent.includes(section.index) || Boolean(archivedClip?.bufferDeliveries.length);
+              const youtubeVideoId = youtubeSent[section.index] || archivedClip?.youtubeVideoId;
+              const onYoutube = Boolean(youtubeVideoId);
+              const done = inBuffer || onYoutube;
+              const latestDelivery = archivedClip?.bufferDeliveries.at(-1);
 
               return (
                 <div
@@ -770,26 +1011,31 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
                 >
                   <div className="reel-clip-top">
                     <span className="reel-clip-index">CLIP {String(section.index).padStart(2, "0")}</span>
-                    <span className={`reel-clip-state${done ? " is-sent" : ready ? " is-ready" : ""}`}>{done ? "In Buffer" : ready ? "Ready" : "Not cut"}</span>
+                    <span className={`reel-clip-state${done ? " is-sent" : ready ? " is-ready" : ""}`}>{ready ? "Ready" : "Not cut"}</span>
+                    {onYoutube && <a className="reel-youtube-link" href={`https://www.youtube.com/watch?v=${encodeURIComponent(youtubeVideoId ?? "")}`} target="_blank" rel="noopener noreferrer">Watch</a>}
                   </div>
                   {ready ? (
                     <div className="reel-clip-wrapper">
-                      <video className="reel-clip-preview" src={clipUrls[section.index]} controls playsInline preload="metadata" aria-label={`Vertical preview for clip ${section.index}`} />
+                      <video className="reel-clip-preview" src={clipUrls[section.index] ?? archivedClip?.publicUrl} controls playsInline preload="metadata" aria-label={`Vertical preview for clip ${section.index}`} />
                     </div>
                   ) : (
                     <div className="reel-clip-placeholder" aria-hidden="true"><span><svg viewBox="0 0 24 24"><path d="m9 6.75 9 5.25-9 5.25V6.75Z" /></svg></span></div>
                   )}
                   <div className="reel-clip-bottom">
                     <span>{formatTimestamp(section.start)}–{formatTimestamp(section.end)} · {minuteLabel(section.end - section.start)}</span>
+                    <div className="clip-platform-status" aria-label={`Clip ${section.index} delivery status`}>
+                      <span className={inBuffer ? "is-delivered" : ""}><b>Facebook</b> {inBuffer ? latestDelivery?.status ?? "Sent" : "Not sent"}</span>
+                      <span className={onYoutube ? "is-delivered" : ""}><b>YouTube</b> {onYoutube ? "Uploaded" : "Not uploaded"}</span>
+                    </div>
                     <button
                       type="button"
                       className="reel-clip-action"
                       onClick={() => void handleCutOne(section, ready)}
-                      disabled={done || locked}
+                      disabled={done || locked || projectDone || !file}
                     >
                       {working
                         ? `${busy.label}${busy.progress >= 0 ? ` ${busy.progress}%` : ""}`
-                        : done ? "In Buffer" : ready ? "Re-cut" : "Cut clip"}
+                        : done ? "Published" : !file ? "Select source" : ready ? "Re-cut" : "Cut clip"}
                     </button>
                   </div>
                 </div>
@@ -799,40 +1045,89 @@ export default function BufferReelCreator({ projectId, projectDone, initialSourc
         </section>
       )}
 
-      {!projectDone && readySections.length > 0 && (
-        <section className="reel-publish" aria-label="Send clips to Buffer">
-          <form className="reel-publish-form" onSubmit={handleSendAll}>
-            <div className="reel-send-heading"><div><h2>Ready to send</h2><p>{readySections.length} clips · {channels.length} channels{sent.length > 0 ? ` · ${sent.length} sent` : ""}</p></div><span className={`reel-connection${channels.length ? " reel-connection-on" : ""}`}><i />{channels.length ? "Buffer connected" : "Buffer offline"}</span></div>
+      {readySections.length > 0 && (
+        <section className="publish-destinations" aria-label="Choose a publishing destination">
+          <div className="publish-destination-options" role="group" aria-label="Publishing platform">
+            <button
+              type="button"
+              className={`publish-destination-option${activePublisher === "facebook" ? " is-active" : ""}`}
+              aria-pressed={activePublisher === "facebook"}
+              onClick={() => setActivePublisher("facebook")}
+            >
+              <span className="publish-destination-mark facebook-mark">f</span>
+              <span><strong>Facebook</strong><small>Publish through Buffer · {sent.length}/{readySections.length} clips sent</small></span>
+            </button>
+            <button
+              type="button"
+              className={`publish-destination-option${activePublisher === "youtube" ? " is-active" : ""}`}
+              aria-pressed={activePublisher === "youtube"}
+              onClick={() => setActivePublisher("youtube")}
+            >
+              <span className="publish-destination-mark youtube-mark">▶</span>
+              <span><strong>YouTube</strong><small>Upload directly · {Object.keys(youtubeSent).length}/{readySections.length} clips uploaded</small></span>
+            </button>
+          </div>
 
-            <div className="reel-platform-fit">{platformGroups.map((group) => <p key={group.service}>{serviceLabel(group.service)} · {group.channels.length} channel{group.channels.length === 1 ? "" : "s"} · {platformEligible(group.service) ? "clip length fits" : group.service === "tiktok" ? "over TikTok’s 10-minute limit" : "Facebook video limit"}</p>)}</div>
-            <details className="reel-schedule">
-              <summary>Schedule for later</summary>
-              <label htmlFor="reel-schedule">Start time</label>
-              <input id="reel-schedule" type="datetime-local" value={scheduleAt} onChange={(event) => setScheduleAt(event.target.value)} />
-              <small>Parts are scheduled two minutes apart and stay on the selected date. Without a custom time, scheduling starts today after uploads finish.</small>
-            </details>
-
-            <div className="reel-send-actions">
-              <button
-                type="submit"
-                name="bufferAction"
-                value="draft"
-                className="reel-button-primary"
-                disabled={Boolean(sending) || locked || !channels.length || readySections.length === 0}
-              >
-                {sending ? "Saving…" : `Save ${readySections.length} as drafts`}
-              </button>
-              <button
-                type="submit"
-                name="bufferAction"
-                value="queue"
-                className="reel-button-queue"
-                disabled={Boolean(sending) || locked || !channels.length || readySections.length === 0}
-              >
-                {sending ? `Sending ${sending.position}/${sending.total}` : queueButtonLabel}
-              </button>
-            </div>
-          </form>
+          {activePublisher === "facebook" ? (
+            <section className="reel-publish publish-panel" aria-label="Publish to Facebook through Buffer">
+              <form className="reel-publish-form" onSubmit={handleSendAll}>
+                <div className="reel-send-heading"><div><h2>Facebook via Buffer</h2><p>{readySections.length} clips · {channels.length} Facebook channels{sent.length > 0 ? ` · ${sent.length} sent` : ""}</p></div><span className={`reel-connection${channels.length ? " reel-connection-on" : ""}`}><i />{channels.length ? "Buffer connected" : "Buffer offline"}</span></div>
+                <div className="reel-platform-fit">{platformGroups.map((group) => <p key={group.service}>{serviceLabel(group.service)} · {group.channels.length} channel{group.channels.length === 1 ? "" : "s"} · {platformEligible(group.service) ? "clip length fits" : "Facebook video limit"}</p>)}</div>
+                <details className="reel-schedule">
+                  <summary>Schedule for later</summary>
+                  <label htmlFor="reel-schedule">Start time</label>
+                  <input id="reel-schedule" type="datetime-local" value={scheduleAt} onChange={(event) => setScheduleAt(event.target.value)} />
+                  <small>Parts are scheduled two minutes apart and stay on the selected date.</small>
+                </details>
+                <div className="reel-send-actions">
+                  <button type="submit" name="bufferAction" value="draft" className="reel-button-primary" disabled={Boolean(sending) || locked || !channels.length}>
+                    {sending ? "Saving…" : `Save ${readySections.length} as drafts`}
+                  </button>
+                  <button type="submit" name="bufferAction" value="queue" className="reel-button-queue" disabled={Boolean(sending) || locked || !channels.length}>
+                    {sending ? `Sending ${sending.position}/${sending.total}` : queueButtonLabel}
+                  </button>
+                </div>
+              </form>
+            </section>
+          ) : (
+            <section className="reel-publish publish-panel youtube-direct" aria-label="Upload directly to YouTube">
+              <div className="reel-publish-form">
+                <div className="reel-send-heading">
+                  <div><h2>Direct YouTube upload</h2><p>{readySections.length} clips · {Object.keys(youtubeSent).length} uploaded</p></div>
+                  <span className={`reel-connection${ownerEmail ? " reel-connection-on" : ""}`}><i />{ownerEmail || "Google disconnected"}</span>
+                </div>
+                {ownerEmail && <a className="reel-youtube-reconnect" href="/api/auth/start?consent=1" target="_blank" rel="noopener noreferrer">Reconnect Google / YouTube</a>}
+                <label htmlFor="youtube-privacy">Visibility when uploaded now</label>
+                <select
+                  id="youtube-privacy"
+                  value={youtubePrivacy}
+                  onChange={(event) => setYoutubePrivacy(event.target.value as YoutubePrivacy)}
+                  disabled={locked || projectDone}
+                >
+                  <option value="private">Private</option>
+                  <option value="unlisted">Unlisted</option>
+                  <option value="public">Public now</option>
+                </select>
+                <small>
+                  {scheduleAt
+                    ? "The selected start time schedules videos privately until YouTube publishes them."
+                    : "Uploads use the selected visibility. Choose a start time above to schedule videos privately for later publication."}
+                </small>
+                <div className="reel-send-actions">
+                  <button
+                    type="button"
+                    className="reel-button-queue"
+                    onClick={() => void handleSendYoutubeAll()}
+                    disabled={Boolean(sending) || locked || readySections.length === 0 || !ownerEmail}
+                  >
+                    {sending
+                      ? `Uploading ${sending.position}/${sending.total}${sending.progress !== undefined ? ` · ${sending.progress}%` : ""}`
+                      : scheduleAt ? "Schedule with YouTube" : `Upload ${readySections.length} to YouTube`}
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
         </section>
       )}
 
