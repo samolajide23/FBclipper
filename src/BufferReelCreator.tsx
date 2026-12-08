@@ -21,6 +21,7 @@ import {
 import {
   createYoutubeUploadMetadata,
   uploadYoutubeBlob,
+  YoutubeUploadNetworkError,
   type YoutubePrivacy,
 } from "./youtubeUpload";
 import {
@@ -836,12 +837,34 @@ export default function BufferReelCreator({
           throw new Error("YouTube didn't return a valid upload session.");
         }
 
-        const uploaded = await uploadYoutubeBlob(
-          uploadSession.uploadUrl,
-          uploadSession.accessToken,
-          clipBlob,
-          (progress) => setSending({ position: pendingIndex + 1, total: pending.length, progress }),
-        );
+        let uploaded: { id: string };
+        try {
+          uploaded = await uploadYoutubeBlob(
+            uploadSession.uploadUrl,
+            uploadSession.accessToken,
+            clipBlob,
+            (progress) => setSending({ position: pendingIndex + 1, total: pending.length, progress }),
+          );
+        } catch (error) {
+          // A CORS error can hide a completed upload response from the browser.
+          if (!(error instanceof YoutubeUploadNetworkError)) throw error;
+          const verifiedUpload = await readJson<{ id?: string }>(
+            await fetch("/api/youtube-upload-session", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "verify",
+                uploadUrl: uploadSession.uploadUrl,
+                accessToken: uploadSession.accessToken,
+                fileSize: clipBlob.size,
+              }),
+            }),
+          );
+          if (!verifiedUpload.id) {
+            throw new Error("YouTube couldn't confirm the completed upload.");
+          }
+          uploaded = { id: verifiedUpload.id };
+        }
         setYoutubeSent((current) => ({ ...current, [section.index]: uploaded.id }));
         await persistClip(section.index, { youtubeVideoId: uploaded.id });
       }

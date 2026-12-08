@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createYoutubeUploadMetadata, uploadYoutubeBlob } from "./youtubeUpload";
+import {
+  createYoutubeUploadMetadata,
+  uploadYoutubeBlob,
+  YoutubeUploadNetworkError,
+} from "./youtubeUpload";
 
 describe("createYoutubeUploadMetadata", () => {
   it("limits the title and description to YouTube field sizes", () => {
@@ -57,6 +61,33 @@ describe("createYoutubeUploadMetadata", () => {
         () => {},
       );
       expect(headers.has("Content-Range")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("distinguishes browser CORS/network failures for server-side verification", async () => {
+    class MockXMLHttpRequest {
+      upload = { onprogress: null as ((event: ProgressEvent) => void) | null };
+      status = 0;
+      responseText = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+
+      open() {}
+      setRequestHeader() {}
+      send() { this.onerror?.(); }
+    }
+
+    vi.stubGlobal("XMLHttpRequest", MockXMLHttpRequest);
+    try {
+      await expect(uploadYoutubeBlob(
+        "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test",
+        "token",
+        new Blob(["video"]),
+        () => {},
+      )).rejects.toBeInstanceOf(YoutubeUploadNetworkError);
     } finally {
       vi.unstubAllGlobals();
     }

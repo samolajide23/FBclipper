@@ -373,7 +373,84 @@ export async function handleYoutubeUploadSession(
     sendJson(res, 400, { error: "The YouTube upload request is invalid." });
     return;
   }
+  if (body.action === "verify") {
+    const result = await verifyYoutubeUploadSession(
+      body.uploadUrl,
+      body.accessToken,
+      body.fileSize,
+    );
+    if ("id" in result) {
+      sendJson(res, 200, { id: result.id });
+    } else {
+      sendJson(res, result.status, { error: result.error });
+    }
+    return;
+  }
   await createYoutubeUploadSession(res, body);
+}
+
+export async function verifyYoutubeUploadSession(
+  uploadUrlValue: unknown,
+  accessTokenValue: unknown,
+  fileSizeValue: unknown,
+): Promise<{ id: string } | { status: number; error: string }> {
+  const uploadUrl = typeof uploadUrlValue === "string" ? uploadUrlValue : "";
+  const accessToken = typeof accessTokenValue === "string" ? accessTokenValue : "";
+  const fileSize = Number(fileSizeValue);
+  let url: URL | null = null;
+  try {
+    url = new URL(uploadUrl);
+  } catch {
+    url = null;
+  }
+  if (
+    !url
+    || url.origin !== "https://www.googleapis.com"
+    || url.pathname !== "/upload/youtube/v3/videos"
+    || url.searchParams.get("uploadType") !== "resumable"
+    || !url.searchParams.get("upload_id")
+    || !accessToken
+    || accessToken.length > 4096
+    || !Number.isSafeInteger(fileSize)
+    || fileSize < 1
+    || fileSize > 500 * 1024 * 1024
+  ) {
+    return { status: 400, error: "The YouTube upload session is invalid." };
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Length": "0",
+        "Content-Range": `bytes */${fileSize}`,
+      },
+      body: new Uint8Array(),
+      redirect: "manual",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status === 308) {
+      return { status: 409, error: "YouTube hasn't completed this upload yet. Retry the video." };
+    }
+
+    const data = await response.json().catch(() => null) as
+      | { id?: unknown; error?: { message?: unknown } }
+      | null;
+    if (!response.ok) {
+      const message = typeof data?.error?.message === "string"
+        ? data.error.message
+        : "YouTube couldn't verify the upload.";
+      return { status: response.status === 404 ? 410 : 502, error: message };
+    }
+    if (typeof data?.id !== "string" || !data.id) {
+      return { status: 502, error: "YouTube returned no video ID for the completed upload." };
+    }
+    return { id: data.id };
+  } catch (error) {
+    console.error("YouTube upload verification failed:", error instanceof Error ? error.name : "Unknown");
+    return { status: 502, error: "Could not verify whether YouTube received this video." };
+  }
 }
 
 async function createYoutubeUploadSession(

@@ -12,6 +12,13 @@ export interface YoutubeUploadMetadata {
   };
 }
 
+export class YoutubeUploadNetworkError extends Error {
+  constructor() {
+    super("The browser couldn't reach YouTube's upload service.");
+    this.name = "YoutubeUploadNetworkError";
+  }
+}
+
 export function createYoutubeUploadMetadata(
   title: string,
   description: string,
@@ -34,7 +41,7 @@ export function uploadYoutubeBlob(
 ): Promise<{ id: string }> {
   return new Promise((resolve, reject) => {
     const url = new URL(uploadUrl);
-    if (url.protocol !== "https:" || url.hostname !== "www.googleapis.com") {
+    if (url.origin !== "https://www.googleapis.com") {
       reject(new Error("YouTube returned an invalid upload URL."));
       return;
     }
@@ -48,7 +55,7 @@ export function uploadYoutubeBlob(
         onProgress(Math.round((event.loaded / event.total) * 100));
       }
     };
-    request.onerror = () => reject(new Error("The browser couldn't reach YouTube's upload service."));
+    request.onerror = () => reject(new YoutubeUploadNetworkError());
     request.onabort = () => reject(new Error("The YouTube upload was canceled."));
     request.onload = () => {
       let response: unknown;
