@@ -7,8 +7,6 @@ import {
   handleAuthStatus,
   handleHealth,
   handlePresign,
-  handleProject,
-  handleProjectClipUpload,
   handleProjects,
   handlePublish,
   handleStatus,
@@ -32,15 +30,6 @@ const server = createServer((req, res) => {
       if (!res.headersSent) sendJson(res, 500, { error: "Unexpected server error." });
     });
   };
-
-  if (/^\/api\/projects\/[a-f0-9-]{36}\/clips\/\d+\/upload-url$/i.test(url.pathname)) {
-    run(handleProjectClipUpload);
-    return;
-  }
-  if (/^\/api\/projects\/[a-f0-9-]{36}$/i.test(url.pathname)) {
-    run(handleProject);
-    return;
-  }
 
   switch (route) {
     case "GET /api/health":

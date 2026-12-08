@@ -25,11 +25,7 @@ import {
   readString,
   sendJson,
 } from "./core.js";
-export {
-  handleProject,
-  handleProjectClipUpload,
-  handleProjects,
-} from "./projectHandlers.js";
+export { handleProjects } from "./projectHandlers.js";
 
 export function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
   sendJson(res, 200, {

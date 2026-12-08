@@ -130,56 +130,46 @@ export async function handleProjects(req: IncomingMessage, res: ServerResponse):
     sendJson(res, 400, { error: "The project request is too large or invalid." });
     return;
   }
-  if (!isProjectRecord(body)) {
+  switch (body.action) {
+    case "create":
+      await createProject(body.project, res);
+      return;
+    case "update":
+      await updateProject(body, res);
+      return;
+    case "delete":
+      await removeProject(body.projectId, res);
+      return;
+    case "clip-upload-url":
+      await createProjectClipUploadUrl(body.projectId, body.index, res);
+      return;
+    default:
+      sendJson(res, 400, { error: "Choose a valid project operation." });
+  }
+}
+
+async function createProject(value: unknown, res: ServerResponse): Promise<void> {
+  if (!isProjectRecord(value)) {
     sendJson(res, 400, { error: "The project details are invalid." });
     return;
   }
-
   try {
-    if (await getStoredProject(body.id)) {
+    if (await getStoredProject(value.id)) {
       sendJson(res, 409, { error: "A project with that ID already exists." });
       return;
     }
-    await writeProjectManifest(body);
-    sendJson(res, 201, { project: body });
+    await writeProjectManifest(value);
+    sendJson(res, 201, { project: value });
   } catch (error) {
     console.error("Project creation failed:", error instanceof Error ? error.message : "Unknown");
     sendJson(res, 502, { error: "Could not save this project to cloud storage." });
   }
 }
 
-export async function handleProject(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!requireAppSession(req, res)) return;
-  const projectId = new URL(req.url ?? "/", "http://localhost").pathname.split("/").filter(Boolean).at(-1) ?? "";
-  if (!isProjectId(projectId)) {
-    sendJson(res, 400, { error: "The project ID is invalid." });
-    return;
-  }
-
-  if (req.method === "DELETE") {
-    try {
-      if (!(await getStoredProject(projectId))) {
-        sendJson(res, 404, { error: "Project not found." });
-        return;
-      }
-      await deleteProjectObjects(projectId);
-      sendJson(res, 200, { success: true });
-    } catch (error) {
-      console.error("Project deletion failed:", error instanceof Error ? error.message : "Unknown");
-      sendJson(res, 502, { error: "Could not delete the project from cloud storage." });
-    }
-    return;
-  }
-  if (req.method !== "PATCH") {
-    sendJson(res, 405, { error: "Method not allowed." });
-    return;
-  }
-
-  let body: Record<string, unknown>;
-  try {
-    body = await readJsonBody(req);
-  } catch {
-    sendJson(res, 400, { error: "The project update is too large or invalid." });
+async function updateProject(body: Record<string, unknown>, res: ServerResponse): Promise<void> {
+  const projectId = typeof body.projectId === "string" ? body.projectId : "";
+  if (!isProjectId(projectId) || !isRecord(body.update)) {
+    sendJson(res, 400, { error: "The project update is invalid." });
     return;
   }
   try {
@@ -188,7 +178,7 @@ export async function handleProject(req: IncomingMessage, res: ServerResponse): 
       sendJson(res, 404, { error: "Project not found." });
       return;
     }
-    const updated = mergeProjectUpdate(project, body);
+    const updated = mergeProjectUpdate(project, body.update);
     if (!updated) {
       sendJson(res, 400, { error: "The project update is invalid." });
       return;
@@ -201,22 +191,36 @@ export async function handleProject(req: IncomingMessage, res: ServerResponse): 
   }
 }
 
-export async function handleProjectClipUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!requireAppSession(req, res)) return;
-  const match = new URL(req.url ?? "/", "http://localhost").pathname.match(
-    /^\/api\/projects\/([a-f0-9-]{36})\/clips\/(\d+)\/upload-url$/i,
-  );
-  const projectId = match?.[1] ?? "";
-  const index = Number(match?.[2]);
+async function removeProject(value: unknown, res: ServerResponse): Promise<void> {
+  const projectId = typeof value === "string" ? value : "";
+  if (!isProjectId(projectId)) {
+    sendJson(res, 400, { error: "The project ID is invalid." });
+    return;
+  }
+  try {
+    if (!(await getStoredProject(projectId))) {
+      sendJson(res, 404, { error: "Project not found." });
+      return;
+    }
+    await deleteProjectObjects(projectId);
+    sendJson(res, 200, { success: true });
+  } catch (error) {
+    console.error("Project deletion failed:", error instanceof Error ? error.message : "Unknown");
+    sendJson(res, 502, { error: "Could not delete the project from cloud storage." });
+  }
+}
+
+async function createProjectClipUploadUrl(
+  projectValue: unknown,
+  indexValue: unknown,
+  res: ServerResponse,
+): Promise<void> {
+  const projectId = typeof projectValue === "string" ? projectValue : "";
+  const index = Number(indexValue);
   if (!isProjectId(projectId) || !Number.isSafeInteger(index) || index < 1 || index > 1000) {
     sendJson(res, 400, { error: "The project clip reference is invalid." });
     return;
   }
-  if (req.method !== "POST") {
-    sendJson(res, 405, { error: "Method not allowed." });
-    return;
-  }
-
   try {
     if (!(await getStoredProject(projectId))) {
       sendJson(res, 404, { error: "Project not found." });

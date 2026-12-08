@@ -24,7 +24,7 @@ export async function createProjectRecord(project: ProjectRecord): Promise<Proje
   const result = await readJson<{ project?: ProjectRecord }>(await fetch("/api/projects", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(project),
+    body: JSON.stringify({ action: "create", project }),
   }));
   if (!result.project) throw new Error("The project service didn't save the project.");
   return result.project;
@@ -34,18 +34,20 @@ export async function updateProjectRecord(
   projectId: string,
   update: ProjectMetadataUpdate | { clip: { index: number; asset: ProjectRecord["clips"][number] } },
 ): Promise<ProjectRecord> {
-  const result = await readJson<{ project?: ProjectRecord }>(await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
-    method: "PATCH",
+  const result = await readJson<{ project?: ProjectRecord }>(await fetch("/api/projects", {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(update),
+    body: JSON.stringify({ action: "update", projectId, update }),
   }));
   if (!result.project) throw new Error("The project service didn't save the update.");
   return result.project;
 }
 
 export async function deleteProjectRecord(projectId: string): Promise<void> {
-  await readJson<{ success?: boolean }>(await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
-    method: "DELETE",
+  await readJson<{ success?: boolean }>(await fetch("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "delete", projectId }),
   }));
 }
 
@@ -56,7 +58,11 @@ export async function saveProjectClip(
   section: { start: number; end: number },
 ): Promise<ProjectRecord["clips"][number]> {
   const result = await readJson<{ key?: string; uploadUrl?: string; publicUrl?: string }>(
-    await fetch(`/api/projects/${encodeURIComponent(projectId)}/clips/${index}/upload-url`, { method: "POST" }),
+    await fetch("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "clip-upload-url", projectId, index }),
+    }),
   );
   if (!result.key || !result.uploadUrl || !result.publicUrl) {
     throw new Error("The project service didn't return a valid clip upload URL.");
