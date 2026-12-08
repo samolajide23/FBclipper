@@ -28,7 +28,12 @@ import {
   saveProjectClip,
   updateProjectRecord,
 } from "./projectStorage";
-import type { ProjectClipRecord, ProjectMetadataUpdate, ProjectRecord } from "./projectTypes";
+import {
+  PROJECT_CAPTION_MAX_LENGTH,
+  type ProjectClipRecord,
+  type ProjectMetadataUpdate,
+  type ProjectRecord,
+} from "./projectTypes";
 
 /* ─── Types ─── */
 
@@ -151,7 +156,8 @@ function titleFromFile(name: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
-  return title ? title[0].toUpperCase() + title.slice(1) : "";
+  if (!title) return "";
+  return `${title[0].toUpperCase()}${title.slice(1)}`.slice(0, PROJECT_CAPTION_MAX_LENGTH);
 }
 
 async function fingerprintVideo(file: File): Promise<string> {
@@ -924,8 +930,8 @@ export default function BufferReelCreator({
               <input
                 id="reel-caption"
                 type="text"
+                maxLength={PROJECT_CAPTION_MAX_LENGTH}
                 placeholder="Add a caption"
-                maxLength={200}
                 value={caption}
                 disabled={projectDone}
                 aria-describedby="reel-caption-help"

@@ -6,8 +6,12 @@ import {
   listProjects,
   updateProjectRecord,
 } from "./projectStorage";
-import type { ProjectRecord } from "./projectTypes";
 import { suggestClipLength } from "./youtube";
+import {
+  normalizeProjectTitles,
+  PROJECT_SOURCE_NAME_MAX_LENGTH,
+  type ProjectRecord,
+} from "./projectTypes";
 
 interface AuthStatus {
   configured: boolean;
@@ -101,19 +105,20 @@ export default function App() {
         if (active) setProjectsLoaded(true);
         for (const legacy of readLegacyProjects()) {
           if (merged.some((project) => project.fingerprint === legacy.id)) continue;
+          const titles = normalizeProjectTitles(legacy.name);
           const project: ProjectRecord = {
             id: crypto.randomUUID(),
             fingerprint: legacy.id,
-            name: legacy.name,
+            name: titles.name,
             status: legacy.status,
             updatedAt: legacy.updatedAt,
-            sourceName: legacy.name,
+            sourceName: legacy.name.slice(0, PROJECT_SOURCE_NAME_MAX_LENGTH),
             sourceSize: 0,
             duration: 0,
             sourceWidth: 0,
             sourceHeight: 0,
             sectionLength: 90,
-            caption: legacy.name,
+            caption: titles.caption,
             captionTouched: false,
             hookWords: "",
             scheduleAt: "",
@@ -179,19 +184,20 @@ export default function App() {
       openProject(existing, source);
       return { duplicate: false as const, project: existing };
     }
+    const titles = normalizeProjectTitles(name);
     const project: ProjectRecord = {
       id: crypto.randomUUID(),
       fingerprint,
-      name,
+      name: titles.name,
       status: "in_progress",
       updatedAt: Date.now(),
-      sourceName: source.file.name,
+      sourceName: source.file.name.slice(0, PROJECT_SOURCE_NAME_MAX_LENGTH),
       sourceSize: source.file.size,
       duration: source.duration,
       sourceWidth: source.width,
       sourceHeight: source.height,
       sectionLength: suggestClipLength(source.duration),
-      caption: name,
+      caption: titles.caption,
       captionTouched: false,
       hookWords: "",
       scheduleAt: "",

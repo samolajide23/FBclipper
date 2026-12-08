@@ -12,6 +12,11 @@ import {
   sendJson,
   writeProjectManifest,
 } from "./core.js";
+import {
+  PROJECT_CAPTION_MAX_LENGTH,
+  PROJECT_NAME_MAX_LENGTH,
+  PROJECT_SOURCE_NAME_MAX_LENGTH,
+} from "../src/projectTypes.js";
 import type { ProjectClipRecord, ProjectMetadataUpdate, ProjectRecord } from "../src/projectTypes.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,17 +56,17 @@ export function isProjectRecord(value: unknown): value is ProjectRecord {
   if (!isRecord(value) || typeof value.id !== "string" || !isProjectId(value.id)) return false;
   const projectId = value.id;
   return isString(value.fingerprint, 128)
-    && isString(value.name, 120)
+    && isString(value.name, PROJECT_NAME_MAX_LENGTH)
     && value.name.trim().length > 0
     && ["in_progress", "done"].includes(String(value.status))
     && isFiniteNumber(value.updatedAt, 0, Number.MAX_SAFE_INTEGER)
-    && isString(value.sourceName, 255)
+    && isString(value.sourceName, PROJECT_SOURCE_NAME_MAX_LENGTH)
     && isFiniteNumber(value.sourceSize, 0, 500 * 1024 * 1024)
     && isFiniteNumber(value.duration, 0, 24 * 60 * 60)
     && isFiniteNumber(value.sourceWidth, 0, 100_000)
     && isFiniteNumber(value.sourceHeight, 0, 100_000)
     && isFiniteNumber(value.sectionLength, 1, 3600)
-    && isString(value.caption, 200)
+    && isString(value.caption, PROJECT_CAPTION_MAX_LENGTH)
     && typeof value.captionTouched === "boolean"
     && isString(value.hookWords, 200)
     && isString(value.scheduleAt, 64)

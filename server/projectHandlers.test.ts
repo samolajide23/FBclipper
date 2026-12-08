@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { clipPublicUrl, projectClipKey } from "./core.js";
 import { isProjectRecord, mergeProjectUpdate } from "./projectHandlers.js";
+import { normalizeProjectTitles } from "../src/projectTypes.js";
 import type { ProjectRecord } from "../src/projectTypes.js";
 
 function createProject(): ProjectRecord {
@@ -26,6 +27,12 @@ function createProject(): ProjectRecord {
 }
 
 describe("project manifest validation", () => {
+  it("accepts normalized titles derived from long video filenames", () => {
+    const titles = normalizeProjectTitles("x".repeat(240));
+
+    expect(isProjectRecord({ ...createProject(), ...titles })).toBe(true);
+  });
+
   it("accepts valid project metadata and rejects clip keys outside the project", () => {
     const project = createProject();
     expect(isProjectRecord(project)).toBe(true);
