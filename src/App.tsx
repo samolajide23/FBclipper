@@ -305,7 +305,7 @@ export default function App() {
         <div className="topbar-right">
           <a
             className="topbar-external"
-            href="https://yt-mp4.net"
+            href="https://vd6s.net/en5/youtube-to-mp4-converter"
             target="_blank"
             rel="noopener noreferrer"
           >

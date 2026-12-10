@@ -51,7 +51,7 @@ Generate the app password, session secret, and YouTube key in PowerShell:
    $youtubeKey
    ```
 
-Sign in to the app with the app password. To connect YouTube, choose **Continue with Google for YouTube**; the app verifies the selected channel against `YOUTUBE_OWNER_CHANNEL_ID`. The YouTube refresh token is encrypted with AES-256-GCM before being stored in the configured R2 bucket; browser sessions use a signed, HttpOnly cookie. A short-lived access token is sent to the browser only to complete a video upload; the refresh token never leaves the server.
+Sign in to the app with the app password. App sessions persist for 30 days unless you sign out. To connect YouTube, choose **Continue with Google for YouTube**; Google reuses the active browser account on normal sign-in, while reconnecting prompts for consent. The app verifies the selected channel against `YOUTUBE_OWNER_CHANNEL_ID`. The YouTube refresh token is encrypted with AES-256-GCM before being stored in the configured R2 bucket; browser sessions use a signed, HttpOnly cookie. A short-lived access token is sent to the browser only to complete a video upload; the refresh token never leaves the server.
 
 If the OAuth consent screen remains in Testing, Google may expire refresh tokens after seven days; reconnect YouTube if uploads stop authorizing. Google/YouTube can still enforce channel upload limits independently of Buffer.
 

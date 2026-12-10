@@ -18,7 +18,7 @@ import { matchesYoutubeChannel } from "./youtubeChannel.js";
 
 const SESSION_COOKIE = "still_app_session";
 const OAUTH_STATE_COOKIE = "still_google_oauth_state";
-const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
@@ -295,15 +295,16 @@ export function handleAuthStart(req: IncomingMessage, res: ServerResponse): void
   const state = randomBytes(32).toString("base64url");
   const redirectUri = new URL("/api/auth/callback", APP_ORIGIN).toString();
   const authorization = new URL(GOOGLE_AUTH_URL);
-  authorization.search = new URLSearchParams({
+  const authorizationParams = new URLSearchParams({
     client_id: CLIENT_ID,
     redirect_uri: redirectUri,
     response_type: "code",
     scope: `openid email ${YOUTUBE_UPLOAD_SCOPE} ${YOUTUBE_READONLY_SCOPE}`,
     access_type: "offline",
-    prompt: consent ? "consent" : "select_account",
     state,
-  }).toString();
+  });
+  if (consent) authorizationParams.set("prompt", "consent");
+  authorization.search = authorizationParams.toString();
 
   res.statusCode = 302;
   res.setHeader("Location", authorization.toString());

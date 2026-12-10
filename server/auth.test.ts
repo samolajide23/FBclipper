@@ -95,6 +95,7 @@ describe("app password authentication", () => {
       ? setCookies.find((value) => value.startsWith("still_app_session="))
       : setCookies;
     expect(sessionCookie).toContain("still_app_session=");
+    expect(sessionCookie).toContain("Max-Age=2592000");
 
     const youtubeResponse = mockResponse();
     await handleYoutubeUploadSession(
@@ -158,8 +159,25 @@ describe("Vercel OAuth callback origin", () => {
       .find(([name]) => name === "Location")?.[1]));
     expect(location.searchParams.get("redirect_uri"))
       .toBe("https://fbclipper.vercel.app/api/auth/callback");
+    expect(location.searchParams.has("prompt")).toBe(false);
+
+    const reconnectResponse = {
+      statusCode: 0,
+      setHeader: vi.fn(),
+      end: vi.fn(),
+    } as unknown as ServerResponse;
+    handleAuthStart({
+      url: "/api/auth/start?consent=1",
+      headers: {},
+    } as IncomingMessage, reconnectResponse);
+    const reconnectLocation = new URL(String(vi.mocked(reconnectResponse.setHeader).mock.calls
+      .find(([name]) => name === "Location")?.[1]));
+    expect(reconnectLocation.searchParams.get("prompt")).toBe("consent");
   });
 });
+
+describe("YouTube upload URL validation", () => {
+  afterEach(() => vi.unstubAllGlobals());
 
   it("rejects upload URLs outside Google's exact origin without requesting them", async () => {
     const fetchMock = vi.fn();
@@ -172,3 +190,4 @@ describe("Vercel OAuth callback origin", () => {
     )).resolves.toMatchObject({ status: 400 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+});
