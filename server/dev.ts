@@ -3,6 +3,7 @@ import dotenv from "dotenv";
 import {
   handleAuthCallback,
   handleAuthLogout,
+  handleAuthPassword,
   handleAuthStart,
   handleAuthStatus,
   handleHealth,
@@ -46,6 +47,9 @@ const server = createServer((req, res) => {
       return;
     case "POST /api/auth/logout":
       run(handleAuthLogout);
+      return;
+    case "POST /api/auth/password":
+      run(handleAuthPassword);
       return;
     case "GET /api/status":
       run(handleStatus);

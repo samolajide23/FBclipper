@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import BufferReelCreator, { type ProjectSource } from "./BufferReelCreator";
 import {
   createProjectRecord,
@@ -14,8 +14,10 @@ import {
 } from "./projectTypes";
 
 interface AuthStatus {
-  configured: boolean;
+  googleConfigured: boolean;
+  passwordConfigured: boolean;
   authenticated: boolean;
+  googleAuthenticated: boolean;
   email: string | null;
 }
 
@@ -50,6 +52,7 @@ export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState("");
+  const [accessPassword, setAccessPassword] = useState("");
   const [projectError, setProjectError] = useState("");
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
@@ -62,8 +65,10 @@ export default function App() {
       .then(async (response) => {
         const result: unknown = await response.json().catch(() => null);
         if (!response.ok || typeof result !== "object" || result === null
-          || !("configured" in result) || typeof result.configured !== "boolean"
+          || !("googleConfigured" in result) || typeof result.googleConfigured !== "boolean"
+          || !("passwordConfigured" in result) || typeof result.passwordConfigured !== "boolean"
           || !("authenticated" in result) || typeof result.authenticated !== "boolean"
+          || !("googleAuthenticated" in result) || typeof result.googleAuthenticated !== "boolean"
           || !("email" in result) || (result.email !== null && typeof result.email !== "string")) {
           throw new Error("Could not check the sign-in status.");
         }
@@ -245,10 +250,45 @@ export default function App() {
     try {
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error("Could not sign out.");
-      setAuth((current) => current ? { ...current, authenticated: false, email: null } : current);
+      setAuth((current) => current ? {
+        ...current,
+        authenticated: false,
+        googleAuthenticated: false,
+        email: null,
+      } : current);
       setProjects([]);
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not sign out.");
+    }
+  }
+
+  async function signInWithPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAuthError("");
+    try {
+      const response = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: accessPassword }),
+      });
+      const result: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = typeof result === "object" && result !== null
+          && "error" in result && typeof result.error === "string"
+          ? result.error
+          : "Could not sign in.";
+        throw new Error(message);
+      }
+      setAuth((current) => ({
+        googleConfigured: current?.googleConfigured ?? false,
+        passwordConfigured: current?.passwordConfigured ?? true,
+        authenticated: true,
+        googleAuthenticated: false,
+        email: null,
+      }));
+      setAccessPassword("");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign in.");
     }
   }
 
@@ -272,6 +312,9 @@ export default function App() {
             YTMP4
           </a>
           <span className="topbar-note">VIDEO STUDIO</span>
+          {auth?.authenticated && auth.googleConfigured && !auth.googleAuthenticated && (
+            <a className="auth-signout" href="/api/auth/start">Connect YouTube</a>
+          )}
           {auth?.authenticated && (
             <button type="button" className="auth-signout" onClick={() => void signOut()}>
               Sign out
@@ -285,13 +328,26 @@ export default function App() {
       ) : !auth?.authenticated ? (
         <section className="auth-card">
           <p className="eyebrow">PRIVATE VIDEO STUDIO</p>
-          <h1>Sign in to continue</h1>
-          <p>This app is limited to the configured YouTube channel. Sign in with the Google account that manages that channel.</p>
+          <h1>Sign in to your studio</h1>
+          <p>Use your app password to access projects and Facebook publishing. Google is optional and only needed for direct YouTube uploads.</p>
           {authError && <p className="auth-error" role="alert">{authError}</p>}
-          {auth?.configured ? (
-            <a className="auth-login" href="/api/auth/start">Continue with Google</a>
-          ) : (
-            <p className="auth-error" role="alert">Google sign-in isn't configured yet. Add the required server environment variables and OAuth callback URL.</p>
+          {auth?.passwordConfigured && (
+            <form className="auth-password-form" onSubmit={(event) => void signInWithPassword(event)}>
+              <label htmlFor="app-access-password">App password</label>
+              <input
+                id="app-access-password"
+                type="password"
+                autoComplete="current-password"
+                value={accessPassword}
+                onChange={(event) => setAccessPassword(event.target.value)}
+                required
+              />
+              <button className="auth-login" type="submit">Continue</button>
+            </form>
+          )}
+          {auth?.googleConfigured && <a className="auth-login" href="/api/auth/start">Continue with Google for YouTube</a>}
+          {!auth?.passwordConfigured && !auth?.googleConfigured && (
+            <p className="auth-error" role="alert">Sign-in isn't configured. Set APP_ACCESS_PASSWORD and APP_SESSION_SECRET in the server environment.</p>
           )}
           <a className="auth-privacy-link" href="/privacy.html">Privacy policy</a>
         </section>
@@ -309,7 +365,7 @@ export default function App() {
           {projectError && <p className="creator-message creator-message-error" role="alert">{projectError}</p>}
           <BufferReelCreator
             key={location.id}
-            ownerEmail={auth.email ?? ""}
+            ownerEmail={auth.googleAuthenticated ? auth.email ?? "" : ""}
             projectId={location.id}
             projectDone={activeProject.status === "done" && !activeProject.legacy}
             savedProject={activeProject}
@@ -327,7 +383,7 @@ export default function App() {
           </div>
           <BufferReelCreator
             key={location.fresh ? "new-project" : "project-home"}
-            ownerEmail={auth.email ?? ""}
+            ownerEmail={auth.googleAuthenticated ? auth.email ?? "" : ""}
             projectId={null}
             projectDone={false}
             onCreateProject={createProject}

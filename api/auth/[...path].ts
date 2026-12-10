@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   handleAuthCallback,
   handleAuthLogout,
+  handleAuthPassword,
   handleAuthStart,
   handleAuthStatus,
 } from "../../server/handlers.js";
@@ -15,6 +16,9 @@ export default function handler(req: IncomingMessage, res: ServerResponse): void
       return;
     case "POST /api/auth/logout":
       handleAuthLogout(req, res);
+      return;
+    case "POST /api/auth/password":
+      handleAuthPassword(req, res);
       return;
     case "GET /api/auth/start":
       handleAuthStart(req, res);

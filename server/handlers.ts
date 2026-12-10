@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   handleAuthCallback,
   handleAuthLogout,
+  handleAuthPassword,
   handleAuthStart,
   handleAuthStatus,
   handleYoutubeUploadSession,
@@ -39,6 +40,7 @@ export function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
 export {
   handleAuthCallback,
   handleAuthLogout,
+  handleAuthPassword,
   handleAuthStart,
   handleAuthStatus,
   handleYoutubeUploadSession,

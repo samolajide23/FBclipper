@@ -28,30 +28,30 @@ The Render free plan may sleep between requests, so the first YouTube download c
 
 The app uses the official [YouTube Data API `videos.insert`](https://developers.google.com/youtube/v3/docs/videos/insert) resumable upload flow. YouTube uploads do not pass through Buffer. You can upload clips as private, unlisted, or public; setting a start time schedules them privately until YouTube publishes them.
 
-### Google and Vercel setup
+### App access and Google setup
+
+Set `APP_ACCESS_PASSWORD` to a unique password of at least 24 characters and `APP_SESSION_SECRET` to a random secret of at least 32 characters. The app password protects projects and Buffer publishing; Google is optional and is only needed for direct YouTube uploads.
+
+To enable YouTube uploads:
 
 1. In Google Cloud Console, create/select a project and enable **YouTube Data API v3**.
 2. Configure the OAuth consent screen for a Google account that manages the channel. Add that email as a test user while the app is in Testing. Set the privacy policy URL to `https://fbclipper.vercel.app/privacy.html`; deploy the policy page before submitting the URL.
 3. Create a **Web application** OAuth client. Add the deployed site origin under Authorized JavaScript origins and `<APP_ORIGIN>/api/auth/callback` under Authorized redirect URIs. For local development, use `http://localhost:5173` and `http://localhost:5173/api/auth/callback`.
 4. The encrypted YouTube refresh token uses the existing `R2_BUCKET_NAME` by default, so no additional bucket is required. The stored object is ciphertext protected by `YOUTUBE_TOKEN_ENCRYPTION_KEY`; it is not the raw refresh token. For extra isolation, you can optionally create a separate private bucket and set `YOUTUBE_TOKEN_BUCKET_NAME` to its name. The existing R2 credentials must be allowed to read and write it.
-5. Add these environment variables to Vercel (and `.env.local` for local work):
-   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from the OAuth client.
-   - `YOUTUBE_OWNER_CHANNEL_ID`, the exact YouTube channel ID allowed to sign in and receive uploads. This also supports Brand Accounts; find it in YouTube Studio → Settings → Channel → Advanced settings.
-   - `APP_ORIGIN`, the exact app origin without a trailing slash.
-   - `YOUTUBE_TOKEN_BUCKET_NAME` only if you chose a separate private bucket; otherwise leave it blank.
-   - `APP_SESSION_SECRET`, a random secret of at least 32 characters.
-   - `YOUTUBE_TOKEN_ENCRYPTION_KEY`, a base64-encoded random 32-byte key.
+5. Add `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `YOUTUBE_OWNER_CHANNEL_ID` (the channel ID from YouTube Studio → Settings → Channel → Advanced settings), `APP_ORIGIN`, and `YOUTUBE_TOKEN_ENCRYPTION_KEY` to Vercel. Set `YOUTUBE_TOKEN_BUCKET_NAME` only if using a separate private bucket.
 
-   Generate the two secrets in PowerShell:
+Generate the app password, session secret, and YouTube key in PowerShell:
 
    ```powershell
+   $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
    $session = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
    $youtubeKey = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+   $password
    $session
    $youtubeKey
    ```
 
-6. Deploy, confirm the privacy policy URL is publicly accessible, then open the app and choose **Continue with Google**. The app verifies the selected YouTube channel against `YOUTUBE_OWNER_CHANNEL_ID` before allowing sign-in, so select the intended Brand Account when Google offers one. Anyone who can authorize that channel may sign in; while OAuth is in Testing, keep the Google test-user list limited to people you trust. The YouTube refresh token is encrypted with AES-256-GCM before being stored in the configured R2 bucket; browser sessions use a signed, HttpOnly cookie. A short-lived access token is sent to the browser only to complete the selected video upload; the refresh token never leaves the server.
+Sign in to the app with the app password. To connect YouTube, choose **Continue with Google for YouTube**; the app verifies the selected channel against `YOUTUBE_OWNER_CHANNEL_ID`. The YouTube refresh token is encrypted with AES-256-GCM before being stored in the configured R2 bucket; browser sessions use a signed, HttpOnly cookie. A short-lived access token is sent to the browser only to complete a video upload; the refresh token never leaves the server.
 
 If the OAuth consent screen remains in Testing, Google may expire refresh tokens after seven days; reconnect YouTube if uploads stop authorizing. Google/YouTube can still enforce channel upload limits independently of Buffer.
 

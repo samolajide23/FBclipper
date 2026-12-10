@@ -2172,6 +2172,16 @@ body {
 .auth-card h1 { margin: 0; color: #26372a; font-size: 24px; letter-spacing: -.04em; }
 .auth-card > p:not(.eyebrow) { color: #68746b; font-size: 14px; line-height: 1.6; }
 .auth-card .eyebrow { color: #77937b; font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+.auth-password-form { display: grid; gap: 8px; margin-top: 16px; }
+.auth-password-form label { color: #46564a; font-size: 12px; font-weight: 650; }
+.auth-password-form input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #dfe6df;
+  border-radius: 9px;
+  color: #26372a;
+  font: inherit;
+}
 .auth-login {
   display: inline-flex;
   margin-top: 10px;
@@ -2182,6 +2192,7 @@ body {
   font-size: 13px;
   font-weight: 650;
   text-decoration: none;
+  cursor: pointer;
 }
 .auth-privacy-link {
   display: block;

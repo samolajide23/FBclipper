@@ -1,4 +1,5 @@
 import {
+  createHash,
   createCipheriv,
   createDecipheriv,
   createHmac,
@@ -28,9 +29,19 @@ const CLIENT_ID = process.env.GOOGLE_CLIENT_ID ?? "";
 const CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET ?? "";
 const OWNER_CHANNEL_ID = (process.env.YOUTUBE_OWNER_CHANNEL_ID ?? "").trim();
 const SESSION_SECRET = process.env.APP_SESSION_SECRET ?? "";
+const APP_ACCESS_PASSWORD = process.env.APP_ACCESS_PASSWORD ?? "";
 const APP_ORIGIN_VALUE = process.env.APP_ORIGIN ?? "";
 const TOKEN_ENCRYPTION_KEY = Buffer.from(process.env.YOUTUBE_TOKEN_ENCRYPTION_KEY ?? "", "base64");
-const APP_ORIGIN = parseOrigin(APP_ORIGIN_VALUE);
+const configuredAppOrigin = parseOrigin(APP_ORIGIN_VALUE);
+const vercelHost = process.env.VERCEL_ENV === "production"
+  ? process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL
+  : process.env.VERCEL_URL ?? process.env.VERCEL_PROJECT_PRODUCTION_URL;
+const vercelAppOrigin = vercelHost ? parseOrigin(`https://${vercelHost}`) : null;
+const APP_ORIGIN = process.env.VERCEL === "1"
+  ? configuredAppOrigin && !isLocalOrigin(configuredAppOrigin)
+    ? configuredAppOrigin
+    : vercelAppOrigin ?? configuredAppOrigin
+  : configuredAppOrigin;
 const SECURE_COOKIE = APP_ORIGIN?.startsWith("https://") ?? true;
 
 export const appAuthConfigured = Boolean(
@@ -43,9 +54,17 @@ export const appAuthConfigured = Boolean(
   && TOKEN_ENCRYPTION_KEY.length === 32,
 );
 
+const appPasswordConfigured = Boolean(
+  APP_ACCESS_PASSWORD.length >= 24
+  && SESSION_SECRET.length >= 32
+  && APP_ORIGIN,
+);
+const appAccessConfigured = appAuthConfigured || appPasswordConfigured;
+
 interface AppSession {
-  email: string;
-  channelId: string;
+  authType: "google" | "password";
+  email: string | null;
+  channelId: string | null;
   expiresAt: number;
 }
 
@@ -59,6 +78,11 @@ function parseOrigin(value: string): string | null {
   } catch {
     return null;
   }
+}
+
+function isLocalOrigin(origin: string): boolean {
+  const hostname = new URL(origin).hostname;
+  return hostname === "localhost" || hostname === "127.0.0.1";
 }
 
 function sign(value: string): string {
@@ -100,8 +124,14 @@ function appendCookie(res: ServerResponse, value: string): void {
   res.setHeader("Set-Cookie", [...cookies, value]);
 }
 
-function setSessionCookie(res: ServerResponse, email: string, channelId: string): void {
+function setSessionCookie(
+  res: ServerResponse,
+  authType: AppSession["authType"],
+  email: string | null,
+  channelId: string | null,
+): void {
   const payload = Buffer.from(JSON.stringify({
+    authType,
     email,
     channelId,
     expiresAt: Date.now() + SESSION_MAX_AGE_SECONDS * 1000,
@@ -121,21 +151,27 @@ export function getAppSession(req: IncomingMessage): AppSession | null {
 
   try {
     const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as AppSession;
+    if (!Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) return null;
     if (
-      typeof session.email !== "string"
-      || typeof session.channelId !== "string"
-      || session.channelId !== OWNER_CHANNEL_ID
-      || !Number.isFinite(session.expiresAt)
-      || session.expiresAt <= Date.now()
-    ) return null;
-    return session;
+      session.authType === "google"
+      && appAuthConfigured
+      && typeof session.email === "string"
+      && session.channelId === OWNER_CHANNEL_ID
+    ) return session;
+    if (
+      session.authType === "password"
+      && appPasswordConfigured
+      && session.email === null
+      && session.channelId === null
+    ) return session;
+    return null;
   } catch {
     return null;
   }
 }
 
 export function requireAppSession(req: IncomingMessage, res: ServerResponse): boolean {
-  if (!appAuthConfigured) {
+  if (!appAccessConfigured) {
     sendJson(res, 503, { error: "App sign-in is not configured." });
     return false;
   }
@@ -144,11 +180,19 @@ export function requireAppSession(req: IncomingMessage, res: ServerResponse): bo
     return false;
   }
   if (req.method !== "GET" && req.method !== "HEAD") {
-    const origin = req.headers.origin;
-    if (!APP_ORIGIN || origin !== APP_ORIGIN) {
+    if (req.headers.origin !== APP_ORIGIN) {
       sendJson(res, 403, { error: "This request origin isn't allowed." });
       return false;
     }
+  }
+  return true;
+}
+
+function requireGoogleSession(req: IncomingMessage, res: ServerResponse): boolean {
+  if (!requireAppSession(req, res)) return false;
+  if (getAppSession(req)?.authType !== "google") {
+    sendJson(res, 403, { error: "Connect Google to upload videos to YouTube." });
+    return false;
   }
   return true;
 }
@@ -200,12 +244,45 @@ function redirectToApp(res: ServerResponse, result: "connected" | "failed"): voi
 }
 
 export function handleAuthStatus(req: IncomingMessage, res: ServerResponse): void {
-  const session = appAuthConfigured ? getAppSession(req) : null;
+  const session = appAccessConfigured ? getAppSession(req) : null;
   sendJson(res, 200, {
-    configured: appAuthConfigured,
+    googleConfigured: appAuthConfigured,
+    passwordConfigured: appPasswordConfigured,
     authenticated: Boolean(session),
-    email: session?.email ?? null,
+    googleAuthenticated: session?.authType === "google",
+    email: session?.authType === "google" ? session.email : null,
   });
+}
+
+export async function handleAuthPassword(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!appPasswordConfigured || !appAccessConfigured) {
+    sendJson(res, 503, { error: "App password sign-in is not configured." });
+    return;
+  }
+  if (req.headers.origin !== APP_ORIGIN) {
+    sendJson(res, 403, { error: "This request origin isn't allowed." });
+    return;
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch {
+    sendJson(res, 400, { error: "The sign-in request is invalid." });
+    return;
+  }
+  const password = typeof body.password === "string" && body.password.length <= 256
+    ? body.password
+    : "";
+  const passwordHash = createHash("sha256").update(password).digest();
+  const configuredHash = createHash("sha256").update(APP_ACCESS_PASSWORD).digest();
+  if (!timingSafeEqual(passwordHash, configuredHash)) {
+    sendJson(res, 401, { error: "The app password is incorrect." });
+    return;
+  }
+
+  setSessionCookie(res, "password", null, null);
+  sendJson(res, 200, { success: true });
 }
 
 export function handleAuthStart(req: IncomingMessage, res: ServerResponse): void {
@@ -347,7 +424,7 @@ export async function handleAuthCallback(req: IncomingMessage, res: ServerRespon
     }
 
     await saveYoutubeRefreshToken(refreshToken);
-    setSessionCookie(res, email, OWNER_CHANNEL_ID);
+    setSessionCookie(res, "google", email, OWNER_CHANNEL_ID);
     redirectToApp(res, "connected");
   } catch (error) {
     console.error("Google OAuth callback failed:", error instanceof Error ? error.message : "Unknown");
@@ -365,7 +442,7 @@ export async function handleYoutubeUploadSession(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
-  if (!requireAppSession(req, res)) return;
+  if (!requireGoogleSession(req, res)) return;
   let body: Record<string, unknown>;
   try {
     body = await readJsonBody(req);
